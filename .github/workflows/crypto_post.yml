@@ -1,18 +1,23 @@
 name: Auto Crypto Post for Chollo
 on:
   schedule:
-    - cron: '0 7 * * *'          # Resumen diario (8-9h en España)
-    - cron: '0 18 * * *'         # Cripto en 30 segundos (19-20h en España)
-    - cron: '30 9,13,17,21 * * *' # Alerta de volatilidad (solo si hay)
+    - cron: '0 7 * * *'          # Resumen diario
+    - cron: '0 12 * * *'         # Top 3 Ganadoras / variedad
+    - cron: '0 18 * * *'         # Cripto en 30s / Swap
+    - cron: '30 9,13,17,21 * * *' # Alerta de volatilidad
   workflow_dispatch:
     inputs:
       post_type:
         description: 'Tipo de publicación'
         required: true
-        default: 'digest'
+        default: 'gainers3'
         type: choice
         options:
           - digest
+          - gainers3
+          - losers3
+          - trending3
+          - swap
           - tip
           - alert
 jobs:
@@ -35,5 +40,5 @@ jobs:
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
           APP_URL: ${{ secrets.APP_URL }}
           CHANNEL_ID: "@CholloOficial"
-          POST_TYPE: ${{ github.event.inputs.post_type || (github.event.schedule == '0 7 * * *' && 'digest') || (github.event.schedule == '0 18 * * *' && 'tip') || 'alert' }}
+          POST_TYPE: ${{ github.event.inputs.post_type || (github.event.schedule == '0 7 * * *' && 'digest') || (github.event.schedule == '0 12 * * *' && 'gainers3') || (github.event.schedule == '0 18 * * *' && 'swap') || 'alert' }}
         run: python auto_post.py
