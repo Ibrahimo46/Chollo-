@@ -14,11 +14,10 @@ except Exception:
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "@CholloOficial")
 CG_API_KEY = os.environ.get("COINGECKO_API_KEY")
-APP_URL = os.environ.get("APP_URL")
-POST_TYPE = os.environ.get("POST_TYPE", "gainers3")
+POST_TYPE = os.environ.get("POST_TYPE", "gainers3")  # gainers3 | losers3 | trending3 | digest | swap | alert | tip
 SLOT = os.environ.get("POST_SLOT", "apertura")
 
-SCREENSHOT_PATH = "chollo_screen.png"
+CARD_IMAGE_PATH = "chollo_card.png"
 
 BOT_URL = "https://t.me/ChollooOficial_bot"
 SHOW_COINGECKO_BUTTON = False
@@ -43,127 +42,6 @@ def bot_button():
     return ("🛒 Chollos de hoy", BOT_URL) if SHOW_BOT_BUTTON else None
 
 
-# ---------- التقاط نظيف مع الحفاظ على الشعار في القمة ----------
-def render_clean_focus_view(page, symbols):
-    """
-    يبقي الهيدر العلوي (شعار Chollo) في القمة، ويعرض فقط البطاقات التي تحتوي
-    على الرموز المطلوبة ضمن شبكة منظمة بدل الإخفاء العشوائي المتناثر.
-    """
-    clean_symbols = [s.strip().upper() for s in (symbols or []) if s and s.strip()]
-    if not clean_symbols:
-        return
-
-    page.evaluate(
-        """(targetSymbols) => {
-            const targets = new Set(targetSymbols.map(s => s.toUpperCase()));
-
-            // العثور على البطاقات الواضحة التي تحتوي على سعر أو نسبة تغير
-            const allEls = Array.from(document.querySelectorAll('div, a, article, li'));
-            const matchedCards = [];
-            const seenTexts = new Set();
-
-            for (const el of allEls) {
-                const rect = el.getBoundingClientRect();
-                const text = (el.innerText || '').trim();
-                if (!text) continue;
-                const upper = text.toUpperCase();
-                const hasPriceOrPct = text.includes('€') || text.includes('$') || text.includes('%');
-                const words = upper.split(/[^A-Z0-9]+/);
-                const hits = words.filter(w => targets.has(w));
-
-                if (
-                    hits.length > 0 &&
-                    hasPriceOrPct &&
-                    rect.width >= 110 && rect.width <= 380 &&
-                    rect.height >= 85 && rect.height <= 260 &&
-                    el.children.length >= 1 && el.children.length <= 12
-                ) {
-                    const key = upper.slice(0, 80);
-                    if (!seenTexts.has(key)) {
-                        seenTexts.add(key);
-                        matchedCards.push(el);
-                    }
-                }
-            }
-
-            if (matchedCards.length === 0) return;
-
-            // إنشاء حاوية مرتبة لعرض البطاقات المختارة فقط أسفل الهيدر
-            let grid = document.getElementById('chollo-focus-grid');
-            if (!grid) {
-                grid = document.createElement('div');
-                grid.id = 'chollo-focus-grid';
-                grid.style.cssText = `
-                    display: grid;
-                    grid-template-columns: repeat(2, minmax(0, 1fr));
-                    gap: 12px;
-                    padding: 14px;
-                    margin: 8px auto;
-                    max-width: 390px;
-                    box-sizing: border-box;
-                `;
-                document.body.appendChild(grid);
-            }
-            grid.innerHTML = '';
-
-            // إخفاء باقي المحتوى الرئيسي مع إبقاء الهيدر العلوي إن وجد
-            for (const child of Array.from(document.body.children)) {
-                if (child.id === 'chollo-focus-grid') continue;
-                const r = child.getBoundingClientRect();
-                const txt = (child.innerText || '').toUpperCase();
-                const isTopHeader = r.top >= 0 && r.top < 150 && r.height <= 160 && txt.includes('CHOLLO');
-                if (!isTopHeader) {
-                    child.style.display = 'none';
-                }
-            }
-
-            for (const card of matchedCards.slice(0, 4)) {
-                const clone = card.cloneNode(true);
-                clone.style.display = 'block';
-                clone.style.width = '100%';
-                clone.style.margin = '0';
-                grid.appendChild(clone);
-            }
-        }""",
-        clean_symbols,
-    )
-
-
-def capture_app_screenshot(url, out_path=SCREENSHOT_PATH, tab_text=None, focus_symbols=None):
-    if not url:
-        return None
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            context = browser.new_context(
-                viewport={"width": 390, "height": 844},
-                device_scale_factor=2,
-            )
-            page = context.new_page()
-            page.goto(url, wait_until="networkidle", timeout=45000)
-
-            if tab_text:
-                locator = page.get_by_text(tab_text, exact=False).first
-                if locator.count() > 0:
-                    locator.click()
-                    page.wait_for_timeout(1200)
-
-            page.wait_for_timeout(2000)
-
-            if focus_symbols:
-                render_clean_focus_view(page, focus_symbols)
-                page.wait_for_timeout(500)
-
-            page.evaluate("window.scrollTo(0, 0)")
-            page.wait_for_timeout(300)
-            page.screenshot(path=out_path, full_page=False)
-            browser.close()
-        return out_path if os.path.exists(out_path) else None
-    except Exception as e:
-        print(f"Error al capturar pantalla de la app: {e}")
-        return None
-
-
 # ---------- Telegram ----------
 def send_text(text, buttons=None, silent=False):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -180,11 +58,11 @@ def send_text(text, buttons=None, silent=False):
     print("Texto enviado." if r.status_code == 200 else f"Error: {r.text}")
 
 
-def send_to_telegram(text, image_source=None, buttons=None, silent=False):
+def send_to_telegram(text, image_path=None, buttons=None, silent=False):
     if not BOT_TOKEN:
         print("Error: BOT_TOKEN no está configurado.")
         return
-    if not image_source:
+    if not image_path or not os.path.isfile(image_path):
         return send_text(text, buttons, silent)
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
@@ -198,13 +76,8 @@ def send_to_telegram(text, image_source=None, buttons=None, silent=False):
         data["reply_markup"] = buttons
 
     try:
-        if os.path.isfile(image_source):
-            with open(image_source, "rb") as img_file:
-                r = requests.post(url, data=data, files={"photo": img_file}, timeout=45)
-        else:
-            payload = {**data, "photo": image_source}
-            r = requests.post(url, json=payload, timeout=30)
-
+        with open(image_path, "rb") as img_file:
+            r = requests.post(url, data=data, files={"photo": img_file}, timeout=45)
         if r.status_code == 200:
             print("Publicado con foto.")
             return
@@ -215,7 +88,7 @@ def send_to_telegram(text, image_source=None, buttons=None, silent=False):
     send_text(text, buttons, silent)
 
 
-# ---------- Datos ----------
+# ---------- Datos CoinGecko ----------
 def cg_get(path, params=None):
     headers = {"x-cg-demo-api-key": CG_API_KEY} if CG_API_KEY else {}
     try:
@@ -235,11 +108,11 @@ def get_market_data():
     return cg_get(
         "coins/markets",
         {
-            "vs_currency": "usd",
+            "vs_currency": "eur",
             "order": "market_cap_desc",
             "per_page": 100,
             "page": 1,
-            "sparkline": "false",
+            "sparkline": "true",
             "price_change_percentage": "1h,24h",
         },
     )
@@ -264,7 +137,7 @@ def get_fear_greed():
         return None
 
 
-# ---------- Formato y plantilla unificada ----------
+# ---------- Formateo ----------
 def esc(x):
     return html.escape(str(x))
 
@@ -274,24 +147,286 @@ def tag(symbol):
 
 
 def pct(v):
+    if v is None:
+        return "0.00%"
     return f"{v:+.2f}%"
 
 
-def price(p):
+def price_eur(p):
     if p is None:
         return "—"
+    if p >= 1000:
+        return f"{p:,.2f} €"
     if p >= 1:
-        return f"${p:,.2f}"
-    return "$" + f"{p:.6f}".rstrip("0").rstrip(".")
+        return f"{p:.2f} €"
+    return f"{p:.4f}".rstrip("0").rstrip(".") + " €"
 
 
-def compact(n):
+def compact_eur(n):
     if n is None:
         return "—"
     for limit, suffix in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
         if n >= limit:
-            return f"${n / limit:.2f}{suffix}"
-    return f"${n:,.0f}"
+            return f"{n / limit:.2f}{suffix} €"
+    return f"{n:,.0f} €"
+
+
+# ---------- Generador de Tarjeta Visual Chollo ----------
+def build_sparkline_svg(prices, is_positive):
+    color = "#22c55e" if is_positive else "#f87171"
+    fill_id = "gradPos" if is_positive else "gradNeg"
+    if not prices or len(prices) < 2:
+        pts = "0,35 50,32 100,36 150,30 200,34"
+    else:
+        sample = prices[-30:]
+        mn, mx = min(sample), max(sample)
+        span = (mx - mn) or 1e-9
+        coords = []
+        for idx, val in enumerate(sample):
+            x = round((idx / (len(sample) - 1)) * 200, 1)
+            y = round(48 - ((val - mn) / span) * 38, 1)
+            coords.append(f"{x},{y}")
+        pts = " ".join(coords)
+
+    return f"""
+    <svg viewBox="0 0 200 56" class="spark">
+      <defs>
+        <linearGradient id="{fill_id}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="{color}" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="{color}" stop-opacity="0.0"/>
+        </linearGradient>
+      </defs>
+      <polygon points="0,56 {pts} 200,56" fill="url(#{fill_id})"/>
+      <polyline fill="none" stroke="{color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="{pts}"/>
+    </svg>
+    """
+
+
+def render_chollo_card(section_badge, section_title, coins, extra_banner=None, out_path=CARD_IMAGE_PATH):
+    """
+    يرسم بطاقة موحّدة مطابقة لتصميم Chollo الداكن مع الشعار في القمة
+    ويحفظها كصورة عالية الجودة.
+    """
+    cards_html = []
+    for idx, c in enumerate(coins, start=1):
+        sym = esc(c["symbol"].upper())
+        name = esc(c.get("name", sym))
+        chg = c.get("price_change_percentage_24h") or 0.0
+        is_pos = chg >= 0
+        chg_class = "pos" if is_pos else "neg"
+        img_url = esc(c.get("image", ""))
+        spark_data = (c.get("sparkline_in_7d") or {}).get("price") or []
+        svg = build_sparkline_svg(spark_data, is_pos)
+
+        cards_html.append(f"""
+        <div class="coin-card">
+          <div class="card-top">
+            <div class="coin-id">
+              <img src="{img_url}" alt="{sym}" onerror="this.style.display='none'"/>
+              <div>
+                <div class="sym">{sym}</div>
+                <div class="cname">{name}</div>
+              </div>
+            </div>
+            <span class="rank">#{idx}</span>
+          </div>
+          {svg}
+          <div class="price">{price_eur(c.get("current_price"))}</div>
+          <div class="chg {chg_class}">{pct(chg)}</div>
+        </div>
+        """)
+
+    grid_cols = "1fr" if len(coins) == 1 else "repeat(3, 1fr)" if len(coins) == 3 else "repeat(2, 1fr)"
+    banner_html = f'<div class="banner">{extra_banner}</div>' if extra_banner else ""
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"/>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }}
+  body {{
+    width: 680px;
+    background: #0b0f19;
+    color: #f8fafc;
+    padding: 24px;
+  }}
+  .wrapper {{
+    background: linear-gradient(180deg, #111827 0%, #0b0f19 100%);
+    border: 1px solid #1e293b;
+    border-radius: 24px;
+    padding: 22px;
+  }}
+  .header {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 18px;
+    border-bottom: 1px solid #1e293b;
+    margin-bottom: 18px;
+  }}
+  .brand {{
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }}
+  .logo-box {{
+    width: 42px;
+    height: 42px;
+    background: #ef4444;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 900;
+    font-size: 24px;
+    color: #ffffff;
+    box-shadow: 0 4px 14px rgba(239, 68, 68, 0.35);
+  }}
+  .brand-name {{
+    font-size: 23px;
+    font-weight: 800;
+    letter-spacing: -0.3px;
+  }}
+  .pill {{
+    background: #1e293b;
+    color: #94a3b8;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 14px;
+    border-radius: 999px;
+  }}
+  .sec-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 16px;
+  }}
+  .sec-title {{
+    font-size: 18px;
+    font-weight: 700;
+    color: #f1f5f9;
+  }}
+  .sec-sub {{
+    font-size: 13px;
+    color: #64748b;
+    font-weight: 600;
+  }}
+  .grid {{
+    display: grid;
+    grid-template-columns: {grid_cols};
+    gap: 14px;
+  }}
+  .coin-card {{
+    background: #131b2e;
+    border: 1px solid #1f2a44;
+    border-radius: 18px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+  .card-top {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }}
+  .coin-id {{
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }}
+  .coin-id img {{
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: #0f172a;
+  }}
+  .sym {{
+    font-size: 16px;
+    font-weight: 800;
+    color: #ffffff;
+  }}
+  .cname {{
+    font-size: 11px;
+    color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 95px;
+  }}
+  .rank {{
+    font-size: 12px;
+    font-weight: 700;
+    color: #64748b;
+  }}
+  .spark {{
+    width: 100%;
+    height: 54px;
+    margin: 6px 0 10px 0;
+  }}
+  .price {{
+    font-size: 18px;
+    font-weight: 800;
+    color: #f8fafc;
+    margin-bottom: 4px;
+  }}
+  .chg {{
+    font-size: 14px;
+    font-weight: 700;
+  }}
+  .pos {{ color: #22c55e; }}
+  .neg {{ color: #f87171; }}
+  .banner {{
+    margin-top: 16px;
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 14px;
+    padding: 12px 16px;
+    font-size: 14px;
+    color: #cbd5e1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }}
+</style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="header">
+      <div class="brand">
+        <div class="logo-box">C</div>
+        <div class="brand-name">Chollo</div>
+      </div>
+      <div class="pill">Mercados · 24h</div>
+    </div>
+    <div class="sec-head">
+      <div class="sec-title">{section_badge} {esc(section_title)}</div>
+      <div class="sec-sub">Datos en tiempo real</div>
+    </div>
+    <div class="grid">
+      {''.join(cards_html)}
+    </div>
+    {banner_html}
+  </div>
+</body>
+</html>"""
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 680, "height": 520}, device_scale_factor=2)
+            page.set_content(html_doc, wait_until="networkidle")
+            page.wait_for_timeout(800)
+            wrapper = page.locator("body")
+            wrapper.screenshot(path=out_path)
+            browser.close()
+        return out_path if os.path.exists(out_path) else None
+    except Exception as e:
+        print(f"Error generando tarjeta Chollo: {e}")
+        return None
 
 
 def format_unified_post(badge, title, box_lines, tip_line, hashtags):
@@ -305,82 +440,87 @@ def format_unified_post(badge, title, box_lines, tip_line, hashtags):
 
 
 # ---------- Tipos de contenido variados ----------
-def generate_top3_list(data, mode="gainers"):
+def generate_top3(data, mode="gainers"):
     movers = [c for c in data if c.get("price_change_percentage_24h") is not None]
     if mode == "losers":
-        top3 = sorted(movers, key=lambda c: c["price_change_percentage_24h"])[:3]
-        badge, title = "📉", "Top 3 Perdedoras (24h)"
-        tip = "💡 Revisa soporte y liquidez antes de comprar en caída."
+        coins = sorted(movers, key=lambda c: c["price_change_percentage_24h"])[:3]
+        badge, title = "📉", "Perdedoras 24h"
+        tip = "💡 Revisa soporte y liquidez antes de operar en retrocesos."
         ht = "#Perdedoras #Cripto #Chollo"
     elif mode == "trending":
         trending = cg_get("search/trending") or {}
-        trend_syms = [c["item"]["symbol"].upper() for c in (trending.get("coins") or [])[:3]]
-        top3 = [c for c in data if c["symbol"].upper() in trend_syms][:3]
-        if not top3:
-            top3 = data[:3]
-        badge, title = "🔥", "Top 3 Tendencia"
-        tip = "💡 El interés alto trae volatilidad; revisa bien el momento."
+        syms = [c["item"]["symbol"].upper() for c in (trending.get("coins") or [])[:3]]
+        coins = [c for c in data if c["symbol"].upper() in syms][:3]
+        if len(coins) < 3:
+            coins = data[:3]
+        badge, title = "🔥", "Tendencia 24h"
+        tip = "💡 Las monedas en tendencia suelen tener mayor volatilidad."
         ht = "#Tendencia #Cripto #Chollo"
     else:
-        top3 = sorted(movers, key=lambda c: c["price_change_percentage_24h"], reverse=True)[:3]
-        badge, title = "🚀", "Top 3 Ganadoras (24h)"
-        tip = "💡 Evita entradas impulsivas tras subidas fuertes."
+        coins = sorted(movers, key=lambda c: c["price_change_percentage_24h"], reverse=True)[:3]
+        badge, title = "▲", "Ganadoras 24h"
+        tip = "💡 Evita entrar por FOMO tras subidas verticales."
         ht = "#Ganadoras #Cripto #Chollo"
 
     lines = [
-        f"#{i} <b>{esc(c['symbol'].upper())}</b> · {price(c['current_price'])} ({pct(c['price_change_percentage_24h'])})"
-        for i, c in enumerate(top3, start=1)
+        f"#{i} <b>{esc(c['symbol'].upper())}</b> ({esc(c['name'])}) · <b>{price_eur(c['current_price'])}</b> ({pct(c['price_change_percentage_24h'])})"
+        for i, c in enumerate(coins, start=1)
     ]
-    text = format_unified_post(badge, title, lines, tip, ht)
-    symbols = [c["symbol"].upper() for c in top3]
-    return text, symbols, None
-
-
-def generate_swap_post(data):
-    btc = next((c for c in data if c["symbol"] == "btc"), None)
-    eth = next((c for c in data if c["symbol"] == "eth"), None)
-    lines = ["🔄 Compara rutas, comisiones de red y rapidez al convertir."]
-    if btc:
-        lines.append(f"₿ BTC: <b>{price(btc['current_price'])}</b> ({pct(btc['price_change_percentage_24h'])})")
-    if eth:
-        lines.append(f"Ξ ETH: <b>{price(eth['current_price'])}</b> ({pct(eth['price_change_percentage_24h'])})")
-    text = format_unified_post(
-        "🔁",
-        "Swap & Conversión en Chollo",
-        lines,
-        "💡 Confirma siempre la red antes de enviar tus fondos.",
-        "#Swap #Cripto #Chollo",
-    )
-    return text, ["BTC", "ETH"], None
+    img = render_chollo_card(badge, title, coins)
+    text = format_unified_post("🚀" if mode == "gainers" else badge, f"Top 3 {title} en Chollo", lines, tip, ht)
+    return text, img, None
 
 
 def generate_digest(data):
     glob = (cg_get("global") or {}).get("data") or {}
     fng = get_fear_greed()
-    btc = next((c for c in data if c["symbol"] == "btc"), None)
-    eth = next((c for c in data if c["symbol"] == "eth"), None)
+    coins = [c for c in data if c["symbol"] in ("btc", "eth", "sol")][:3]
 
     box_lines = []
-    cap = (glob.get("total_market_cap") or {}).get("usd")
+    cap = (glob.get("total_market_cap") or {}).get("eur")
     chg = glob.get("market_cap_change_percentage_24h_usd")
     if cap:
         arrow = "" if chg is None else f" ({'▲' if chg >= 0 else '▼'} {abs(chg):.1f}%)"
-        box_lines.append(f"🌍 Mercado: <b>{compact(cap)}</b>{arrow}")
+        box_lines.append(f"🌍 Mercado global: <b>{compact_eur(cap)}</b>{arrow}")
     if fng:
         box_lines.append(f"📊 Sentimiento: <b>{fng[0]}/100</b> · {esc(fng[1])}")
-    if btc:
-        box_lines.append(f"₿ BTC: <b>{price(btc['current_price'])}</b> ({pct(btc['price_change_percentage_24h'])})")
-    if eth:
-        box_lines.append(f"Ξ ETH: <b>{price(eth['current_price'])}</b> ({pct(eth['price_change_percentage_24h'])})")
+    for c in coins:
+        box_lines.append(f"• <b>{esc(c['symbol'].upper())}</b>: <b>{price_eur(c['current_price'])}</b> ({pct(c['price_change_percentage_24h'])})")
 
+    banner = f"Sentimiento: <b>{fng[0]}/100 ({esc(fng[1])})</b>" if fng else "Resumen del mercado"
+    img = render_chollo_card("🏆", "Principales del Mercado", coins, extra_banner=banner)
     text = format_unified_post(
         "📰",
         f"Resumen · {SLOT.capitalize()}",
         box_lines,
-        "💡 Revisa precios y spreads antes de operar.",
+        "💡 Consulta gráficos y compara tasas en Chollo antes de moverte.",
         "#Cripto #Bitcoin #Chollo",
     )
-    return text, ["BTC", "ETH"], None
+    return text, img, None
+
+
+def generate_swap_post(data):
+    coins = [c for c in data if c["symbol"] in ("btc", "eth", "usdt")][:3]
+    lines = [
+        "🔄 Convierte entre redes y tokens comparando la mejor tasa disponible.",
+    ]
+    for c in coins:
+        lines.append(f"• <b>{esc(c['symbol'].upper())}</b>: <b>{price_eur(c['current_price'])}</b> ({pct(c['price_change_percentage_24h'])})")
+
+    img = render_chollo_card(
+        "🔁",
+        "Pares & Swap Rápido",
+        coins,
+        extra_banner="<span>⚡ Tasa flotante o fija</span><span>🔒 Sin custodia</span>",
+    )
+    text = format_unified_post(
+        "🔁",
+        "Swap instantáneo en Chollo",
+        lines,
+        "💡 Verifica siempre la red de destino antes de confirmar tu envío.",
+        "#Swap #Cripto #Chollo",
+    )
+    return text, img, None
 
 
 def generate_volatility_alert(data):
@@ -396,63 +536,80 @@ def generate_volatility_alert(data):
     sym = top["symbol"].upper()
     verb = "sube" if h1 > 0 else "cae"
     icon = "🚀" if h1 > 0 else "📉"
+
     lines = [
-        f"⏱ 1h: <b>{pct(h1)}</b>",
-        f"💰 Precio: <b>{price(top['current_price'])}</b>",
+        f"⏱ Cambio 1h: <b>{pct(h1)}</b>",
+        f"⏳ Cambio 24h: <b>{pct(top.get('price_change_percentage_24h'))}</b>",
+        f"💰 Precio actual: <b>{price_eur(top['current_price'])}</b>",
     ]
+    img = render_chollo_card(
+        icon,
+        f"Alerta de Volatilidad · {sym}",
+        [top],
+        extra_banner=f"<span>Movimiento 1h: <b>{pct(h1)}</b></span><span>Rank #{top.get('market_cap_rank', '—')}</span>",
+    )
     text = format_unified_post(
         icon,
-        f"{esc(sym)} {verb} {abs(h1):.2f}%",
+        f"{esc(sym)} ({top['name']}) {verb} {abs(h1):.2f}% en 1h",
         lines,
-        "💡 Revisa liquidez y spread antes de moverte.",
+        "💡 Revisa liquidez y spread antes de operar movimientos bruscos.",
         f"{tag(sym)} #Cripto #Chollo",
     )
     buttons = keyboard([[chart_button(top["id"]), bot_button()]])
-    return text, [sym], buttons
+    return text, img, buttons
+
+
+TIPS = [
+    ("Verifica dirección y red", "Las transferencias en blockchain son irreversibles. Confirma siempre la red exacta antes de enviar."),
+    ("Comisiones de red (Gas)", "El coste varía según la congestión de cada red. Revisa el importe neto antes de confirmar."),
+    ("Not your keys, not your coins", "Mantener tus claves en tu propia cartera te da control directo sobre tus activos."),
+    ("Evita operar por FOMO", "Entrar tras una subida fuerte sin plan suele llevar a malas entradas. Define tu estrategia."),
+]
+
+
+def generate_tip(data):
+    today = datetime.now(MADRID).date()
+    title, body = TIPS[today.toordinal() % len(TIPS)]
+    coins = [c for c in data if c["symbol"] in ("btc", "eth", "sol")][:3]
+    img = render_chollo_card("💡", "Cripto en 30 segundos", coins, extra_banner=esc(title))
+    text = format_unified_post(
+        "💡",
+        f"30s · {title}",
+        [esc(body)],
+        "💡 Guarda este apunte y consulta los pares en Chollo.",
+        "#Aprende #Cripto #Chollo",
+    )
+    return text, img, None
 
 
 # ---------- Main ----------
 def main():
     print(f"Tipo de publicación: {POST_TYPE}")
-
-    if POST_TYPE == "swap":
-        data = get_market_data() or []
-        text, focus_syms, buttons = generate_swap_post(data)
-        img = capture_app_screenshot(APP_URL, tab_text="Swap", focus_symbols=focus_syms)
-        return send_to_telegram(text, img, buttons, silent=False)
-
     data = get_market_data()
     if not data or isinstance(data, dict):
         print("Error al obtener datos de CoinGecko.")
         return
 
     if POST_TYPE == "gainers3":
-        text, focus_syms, buttons = generate_top3_list(data, mode="gainers")
-        img = capture_app_screenshot(APP_URL, tab_text="Ganadoras", focus_symbols=focus_syms)
-        return send_to_telegram(text, img, buttons, silent=False)
+        text, img, buttons = generate_top3(data, mode="gainers")
+    elif POST_TYPE == "losers3":
+        text, img, buttons = generate_top3(data, mode="losers")
+    elif POST_TYPE == "trending3":
+        text, img, buttons = generate_top3(data, mode="trending")
+    elif POST_TYPE == "swap":
+        text, img, buttons = generate_swap_post(data)
+    elif POST_TYPE == "tip":
+        text, img, buttons = generate_tip(data)
+    elif POST_TYPE == "digest":
+        text, img, buttons = generate_digest(data)
+    else:
+        res = generate_volatility_alert(data)
+        if not res:
+            print("No hay alerta de volatilidad ahora.")
+            return
+        text, img, buttons = res
 
-    if POST_TYPE == "losers3":
-        text, focus_syms, buttons = generate_top3_list(data, mode="losers")
-        img = capture_app_screenshot(APP_URL, tab_text="Perdedoras", focus_symbols=focus_syms)
-        return send_to_telegram(text, img, buttons, silent=False)
-
-    if POST_TYPE == "trending3":
-        text, focus_syms, buttons = generate_top3_list(data, mode="trending")
-        img = capture_app_screenshot(APP_URL, tab_text="Tendencia", focus_symbols=focus_syms)
-        return send_to_telegram(text, img, buttons, silent=False)
-
-    if POST_TYPE == "digest":
-        text, focus_syms, buttons = generate_digest(data)
-        img = capture_app_screenshot(APP_URL, tab_text="Mercados", focus_symbols=focus_syms)
-        return send_to_telegram(text, img, buttons, silent=False)
-
-    alert_pack = generate_volatility_alert(data)
-    if not alert_pack:
-        print("No hay alerta de volatilidad ahora.")
-        return
-    text, focus_syms, buttons = alert_pack
-    img = capture_app_screenshot(APP_URL, tab_text="Hot", focus_symbols=focus_syms)
-    send_to_telegram(text, img, buttons, silent=False)
+    send_to_telegram(text, img, buttons, silent=(POST_TYPE == "tip"))
 
 
 if __name__ == "__main__":
