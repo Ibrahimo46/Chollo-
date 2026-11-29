@@ -4,6 +4,7 @@ import html
 import time
 import requests
 from datetime import datetime, timezone
+from playwright.sync_api import sync_playwright
 
 try:
     from zoneinfo import ZoneInfo
@@ -14,8 +15,11 @@ except Exception:
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "@CholloOficial")
 CG_API_KEY = os.environ.get("COINGECKO_API_KEY")
+APP_URL = os.environ.get("APP_URL")
 POST_TYPE = os.environ.get("POST_TYPE", "alert")  # digest | tip | alert
 SLOT = os.environ.get("POST_SLOT", "apertura")   # apertura | seguimiento | conversion | cierre
+
+SCREENSHOT_PATH = "chollo_screen.png"
 
 # ---------- Botones (desactivados por ahora) ----------
 BOT_URL = "https://t.me/ChollooOficial_bot"
@@ -41,6 +45,36 @@ def bot_button():
     return ("🛒 Chollos de hoy", BOT_URL) if SHOW_BOT_BUTTON else None
 
 
+# ---------- Captura de pantalla de la app ----------
+def capture_app_screenshot(url, out_path=SCREENSHOT_PATH, tab_text=None):
+    """Abre la aplicación web en vista móvil y guarda una captura limpia."""
+    if not url:
+        return None
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(
+                viewport={"width": 390, "height": 844},
+                device_scale_factor=2,
+            )
+            page = context.new_page()
+            page.goto(url, wait_until="networkidle", timeout=45000)
+
+            if tab_text:
+                locator = page.get_by_text(tab_text, exact=False).first
+                if locator.count() > 0:
+                    locator.click()
+                    page.wait_for_timeout(1200)
+
+            page.wait_for_timeout(2500)
+            page.screenshot(path=out_path, full_page=False)
+            browser.close()
+        return out_path if os.path.exists(out_path) else None
+    except Exception as e:
+        print(f"Error al capturar pantalla de la app: {e}")
+        return None
+
+
 # ---------- Telegram ----------
 def send_text(text, buttons=None, silent=False):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -57,32 +91,39 @@ def send_text(text, buttons=None, silent=False):
     print("Texto enviado." if r.status_code == 200 else f"Error: {r.text}")
 
 
-def send_to_telegram(text, image_url=None, buttons=None, silent=False):
-    """Foto + texto. Si falla la foto, se envía solo el texto."""
+def send_to_telegram(text, image_source=None, buttons=None, silent=False):
+    """Foto (archivo local o URL) + texto. Si falla la foto, se envía solo el texto."""
     if not BOT_TOKEN:
         print("Error: BOT_TOKEN no está configurado.")
         return
-    if not image_url:
+    if not image_source:
         return send_text(text, buttons, silent)
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
-    payload = {
+    data = {
         "chat_id": CHANNEL_ID,
-        "photo": image_url,
         "caption": text,
         "parse_mode": "HTML",
         "disable_notification": silent,
     }
     if buttons:
-        payload["reply_markup"] = buttons
+        data["reply_markup"] = buttons
+
     try:
-        r = requests.post(url, json=payload, timeout=30)
+        if os.path.isfile(image_source):
+            with open(image_source, "rb") as img_file:
+                r = requests.post(url, data=data, files={"photo": img_file}, timeout=45)
+        else:
+            payload = {**data, "photo": image_source}
+            r = requests.post(url, json=payload, timeout=30)
+
         if r.status_code == 200:
             print("Publicado con foto.")
             return
         print(f"Error con foto: {r.text}")
     except Exception as e:
         print(f"Error con foto: {e}")
+
     send_text(text, buttons, silent)
 
 
@@ -168,19 +209,19 @@ def compact(n):
 SLOT_CONFIG = {
     "apertura": (
         "Resumen · Apertura",
-        "💡 Revisa precios y spreads antes de operar.",
+        "📱 Captura en vivo de Chollo: revisa precios y spreads antes de operar.",
     ),
     "seguimiento": (
         "Resumen · Seguimiento",
-        "💡 Sigue los movimientos clave antes de actuar.",
+        "📱 Vista en la app: sigue los movimientos clave antes de actuar.",
     ),
     "conversion": (
         "Resumen · Conversión",
-        "💡 Compara el momento y coste al convertir.",
+        "📱 Revisa el panel y compara el momento y coste al convertir en Swap.",
     ),
     "cierre": (
         "Resumen · Cierre",
-        "💡 Cierra el día con calma; evita impulsos.",
+        "📱 Cierre en la app: revisa el estado del mercado y evita impulsos.",
     ),
 }
 
@@ -197,7 +238,7 @@ def format_unified_post(badge, title, box_lines, tip_line, hashtags):
 
 
 # ---------- 1) Resumen diario (4 franjas) ----------
-def generate_digest(data):
+def generate_digest(data, screenshot=None):
     glob = (cg_get("global") or {}).get("data") or {}
     fng = get_fear_greed()
     trending = cg_get("search/trending") or {}
@@ -243,7 +284,9 @@ def generate_digest(data):
         hashtags="#Cripto #Bitcoin #Chollo",
     )
 
-    if fng:
+    if screenshot:
+        image = screenshot
+    elif fng:
         image = f"https://alternative.me/crypto/fear-and-greed-index.png?t={int(time.time())}"
     else:
         image = btc.get("image") if btc else None
@@ -315,7 +358,7 @@ TIPS = [
 ]
 
 
-def generate_tip():
+def generate_tip(screenshot=None):
     today = datetime.now(MADRID).date()
     n = today.toordinal() % len(TIPS)
     title, body = TIPS[n]
@@ -323,14 +366,14 @@ def generate_tip():
         badge="💡",
         title=f"30s · {title}",
         box_lines=[esc(body)],
-        tip_line="💡 Guarda este apunte para consultarlo rápido.",
+        tip_line="📱 Captura desde Chollo: aplica el concepto y revisa pares en la app.",
         hashtags="#Aprende #Cripto #Chollo",
     )
-    return text, None, None
+    return text, screenshot, None
 
 
 # ---------- 3) Alerta de volatilidad ----------
-def generate_volatility_alert(data):
+def generate_volatility_alert(data, screenshot=None):
     alerts = [
         c for c in data
         if c.get("price_change_percentage_1h_in_currency")
@@ -358,19 +401,27 @@ def generate_volatility_alert(data):
         badge=icon,
         title=f"{esc(sym)} ({top['name']}) {verb} {abs(h1):.2f}%",
         box_lines=box_lines,
-        tip_line="💡 Revisa liquidez y spread antes de moverte.",
+        tip_line="📱 Captura en vivo de Chollo: revisa liquidez y spread antes de moverte.",
         hashtags=f"{tag(sym)} #Cripto #Chollo",
     )
     buttons = keyboard([[chart_button(top["id"]), bot_button()]])
-    return text, top.get("image"), buttons
+    image = screenshot if screenshot else top.get("image")
+    return text, image, buttons
 
 
 # ---------- Main ----------
 def main():
     print(f"Tipo de publicación: {POST_TYPE} | Franja: {SLOT}")
 
+    tab_map = {
+        "digest": "Ganadoras",
+        "alert": "Hot",
+        "tip": "Swap",
+    }
+    screenshot = capture_app_screenshot(APP_URL, tab_text=tab_map.get(POST_TYPE))
+
     if POST_TYPE == "tip":
-        text, image, buttons = generate_tip()
+        text, image, buttons = generate_tip(screenshot=screenshot)
         return send_to_telegram(text, image, buttons, silent=True)
 
     data = get_market_data()
@@ -379,10 +430,10 @@ def main():
         return
 
     if POST_TYPE == "digest":
-        text, image, buttons = generate_digest(data)
+        text, image, buttons = generate_digest(data, screenshot=screenshot)
         return send_to_telegram(text, image, buttons, silent=False)
 
-    result = generate_volatility_alert(data)
+    result = generate_volatility_alert(data, screenshot=screenshot)
     if not result:
         print("No hay alerta de volatilidad ahora. No se publica nada.")
         return
