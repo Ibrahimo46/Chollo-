@@ -1,7 +1,6 @@
 import os
 import re
 import html
-import time
 import requests
 from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
@@ -16,12 +15,11 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "@CholloOficial")
 CG_API_KEY = os.environ.get("COINGECKO_API_KEY")
 APP_URL = os.environ.get("APP_URL")
-POST_TYPE = os.environ.get("POST_TYPE", "gainers3")  # digest | gainers3 | losers3 | trending3 | swap | tip | alert
-SLOT = os.environ.get("POST_SLOT", "apertura")       # apertura | seguimiento | conversion | cierre
+POST_TYPE = os.environ.get("POST_TYPE", "gainers3")
+SLOT = os.environ.get("POST_SLOT", "apertura")
 
 SCREENSHOT_PATH = "chollo_screen.png"
 
-# ---------- Botones (desactivados por ahora) ----------
 BOT_URL = "https://t.me/ChollooOficial_bot"
 SHOW_COINGECKO_BUTTON = False
 SHOW_BOT_BUTTON = False
@@ -45,11 +43,11 @@ def bot_button():
     return ("🛒 Chollos de hoy", BOT_URL) if SHOW_BOT_BUTTON else None
 
 
-# ---------- Captura de pantalla manteniendo el logo arriba ----------
-def filter_page_to_symbols(page, symbols):
+# ---------- التقاط نظيف مع الحفاظ على الشعار في القمة ----------
+def render_clean_focus_view(page, symbols):
     """
-    يحافظ دائماً على الهيدر العلوي وشعار Chollo في القمة،
-    ويُبقي فقط البطاقات المطابقة للرموز المطلوبة عند تحديدها.
+    يبقي الهيدر العلوي (شعار Chollo) في القمة، ويعرض فقط البطاقات التي تحتوي
+    على الرموز المطلوبة ضمن شبكة منظمة بدل الإخفاء العشوائي المتناثر.
     """
     clean_symbols = [s.strip().upper() for s in (symbols or []) if s and s.strip()]
     if not clean_symbols:
@@ -59,79 +57,72 @@ def filter_page_to_symbols(page, symbols):
         """(targetSymbols) => {
             const targets = new Set(targetSymbols.map(s => s.toUpperCase()));
 
-            // ضمان بقاء العناصر العلوية التي تحتوي على شعار أو اسم Chollo ظاهرة
-            const topElements = Array.from(document.querySelectorAll('header, nav, div, span, img'));
-            const protectedNodes = new Set();
-            for (const el of topElements) {
+            // العثور على البطاقات الواضحة التي تحتوي على سعر أو نسبة تغير
+            const allEls = Array.from(document.querySelectorAll('div, a, article, li'));
+            const matchedCards = [];
+            const seenTexts = new Set();
+
+            for (const el of allEls) {
                 const rect = el.getBoundingClientRect();
-                const txt = (el.innerText || '').toUpperCase();
-                const alt = (el.getAttribute && (el.getAttribute('alt') || '')).toUpperCase();
-                if (rect.top >= 0 && rect.top < 170 && (txt.includes('CHOLLO') || alt.includes('CHOLLO') || el.tagName === 'HEADER')) {
-                    let cur = el;
-                    while (cur && cur !== document.body) {
-                        protectedNodes.add(cur);
-                        cur = cur.parentElement;
+                const text = (el.innerText || '').trim();
+                if (!text) continue;
+                const upper = text.toUpperCase();
+                const hasPriceOrPct = text.includes('€') || text.includes('$') || text.includes('%');
+                const words = upper.split(/[^A-Z0-9]+/);
+                const hits = words.filter(w => targets.has(w));
+
+                if (
+                    hits.length > 0 &&
+                    hasPriceOrPct &&
+                    rect.width >= 110 && rect.width <= 380 &&
+                    rect.height >= 85 && rect.height <= 260 &&
+                    el.children.length >= 1 && el.children.length <= 12
+                ) {
+                    const key = upper.slice(0, 80);
+                    if (!seenTexts.has(key)) {
+                        seenTexts.add(key);
+                        matchedCards.push(el);
                     }
                 }
             }
 
-            const cardSelectors = [
-                '[data-coin]',
-                '[data-symbol]',
-                '.coin-card',
-                '.market-card',
-                '.asset-card',
-                'article'
-            ];
+            if (matchedCards.length === 0) return;
 
-            let cards = [];
-            for (const sel of cardSelectors) {
-                const found = Array.from(document.querySelectorAll(sel));
-                if (found.length >= 2) {
-                    cards = found;
-                    break;
+            // إنشاء حاوية مرتبة لعرض البطاقات المختارة فقط أسفل الهيدر
+            let grid = document.getElementById('chollo-focus-grid');
+            if (!grid) {
+                grid = document.createElement('div');
+                grid.id = 'chollo-focus-grid';
+                grid.style.cssText = `
+                    display: grid;
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 12px;
+                    padding: 14px;
+                    margin: 8px auto;
+                    max-width: 390px;
+                    box-sizing: border-box;
+                `;
+                document.body.appendChild(grid);
+            }
+            grid.innerHTML = '';
+
+            // إخفاء باقي المحتوى الرئيسي مع إبقاء الهيدر العلوي إن وجد
+            for (const child of Array.from(document.body.children)) {
+                if (child.id === 'chollo-focus-grid') continue;
+                const r = child.getBoundingClientRect();
+                const txt = (child.innerText || '').toUpperCase();
+                const isTopHeader = r.top >= 0 && r.top < 150 && r.height <= 160 && txt.includes('CHOLLO');
+                if (!isTopHeader) {
+                    child.style.display = 'none';
                 }
             }
 
-            if (cards.length === 0) {
-                const candidates = Array.from(document.querySelectorAll('div, li, a'));
-                cards = candidates.filter(el => {
-                    if (protectedNodes.has(el)) return false;
-                    const rect = el.getBoundingClientRect();
-                    const text = (el.innerText || '').trim();
-                    const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
-                    return (
-                        rect.top >= 150 &&
-                        rect.width >= 90 && rect.width <= 360 &&
-                        rect.height >= 75 && rect.height <= 320 &&
-                        lines.length >= 2 && lines.length <= 8 &&
-                        !el.querySelector('div > div > div > div')
-                    );
-                });
-            }
-
-            if (cards.length === 0) return;
-
-            const matchedParents = new Set(protectedNodes);
-            for (const card of cards) {
-                if (protectedNodes.has(card)) continue;
-                const txt = (card.innerText || '').toUpperCase();
-                const words = txt.split(/[^A-Z0-9]+/);
-                const isMatch = words.some(w => targets.has(w));
-                if (isMatch) {
-                    card.style.display = '';
-                    let p = card.parentElement;
-                    while (p && p !== document.body) {
-                        matchedParents.add(p);
-                        p = p.parentElement;
-                    }
-                } else {
-                    card.style.display = 'none';
-                }
-            }
-
-            for (const node of protectedNodes) {
-                node.style.display = '';
+            for (const card of matchedCards.slice(0, 4)) {
+                const clone = card.cloneNode(true);
+                clone.style.display = 'block';
+                clone.style.width = '100%';
+                clone.style.margin = '0';
+                grid.appendChild(clone);
             }
         }""",
         clean_symbols,
@@ -139,7 +130,6 @@ def filter_page_to_symbols(page, symbols):
 
 
 def capture_app_screenshot(url, out_path=SCREENSHOT_PATH, tab_text=None, focus_symbols=None):
-    """يفتح التطبيق بنفس النمط الداكن مع شعار Chollo في القمة."""
     if not url:
         return None
     try:
@@ -161,10 +151,9 @@ def capture_app_screenshot(url, out_path=SCREENSHOT_PATH, tab_text=None, focus_s
             page.wait_for_timeout(2000)
 
             if focus_symbols:
-                filter_page_to_symbols(page, focus_symbols)
-                page.wait_for_timeout(600)
+                render_clean_focus_view(page, focus_symbols)
+                page.wait_for_timeout(500)
 
-            # إرجاع التمرير للأعلى لضمان ظهور الشعار في قمة اللقطة
             page.evaluate("window.scrollTo(0, 0)")
             page.wait_for_timeout(300)
             page.screenshot(path=out_path, full_page=False)
@@ -192,7 +181,6 @@ def send_text(text, buttons=None, silent=False):
 
 
 def send_to_telegram(text, image_source=None, buttons=None, silent=False):
-    """Foto (archivo local o URL) + texto. Si falla la foto, se envía solo el texto."""
     if not BOT_TOKEN:
         print("Error: BOT_TOKEN no está configurado.")
         return
@@ -317,7 +305,7 @@ def format_unified_post(badge, title, box_lines, tip_line, hashtags):
 
 
 # ---------- Tipos de contenido variados ----------
-def generate_top3_list(data, mode="gainers", screenshot=None):
+def generate_top3_list(data, mode="gainers"):
     movers = [c for c in data if c.get("price_change_percentage_24h") is not None]
     if mode == "losers":
         top3 = sorted(movers, key=lambda c: c["price_change_percentage_24h"])[:3]
@@ -363,8 +351,7 @@ def generate_swap_post(data):
         "💡 Confirma siempre la red antes de enviar tus fondos.",
         "#Swap #Cripto #Chollo",
     )
-    focus = [s for s in ["BTC", "ETH"] if s]
-    return text, focus, None
+    return text, ["BTC", "ETH"], None
 
 
 def generate_digest(data):
