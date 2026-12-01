@@ -3,10 +3,8 @@ on:
   schedule:
     - cron: '0 7 * * *'          # Resumen diario
     - cron: '0 12 * * *'         # Top 3 Ganadoras
-    - cron: '0 16 * * *'         # Top 3 Tendencia
-    - cron: '0 20 * * *'         # Top 3 Perdedoras / Swap
+    - cron: '0 20 * * *'         # Top 3 Perdedoras
     - cron: '0 18 * * *'         # Comparador de swaps (real)
-    - cron: '30 9,13,17,21 * * *' # Alerta de volatilidad (solo si hay)
   workflow_dispatch:
     inputs:
       post_type:
@@ -44,5 +42,5 @@ jobs:
           CHANNEL_ID: "@CholloOficial"
           API_URL: ${{ secrets.API_URL }}
           MINI_APP_URL: ${{ secrets.MINI_APP_URL }}
-          POST_TYPE: ${{ github.event.inputs.post_type || (github.event.schedule == '0 7 * * *' && 'digest') || (github.event.schedule == '0 12 * * *' && 'gainers3') || (github.event.schedule == '0 16 * * *' && 'trending3') || (github.event.schedule == '0 20 * * *' && 'losers3') || (github.event.schedule == '0 18 * * *' && 'compare') || 'alert' }}
+          POST_TYPE: ${{ github.event.inputs.post_type || (github.event.schedule == '0 7 * * *' && 'digest') || (github.event.schedule == '0 12 * * *' && 'gainers3') || (github.event.schedule == '0 20 * * *' && 'losers3') || (github.event.schedule == '0 18 * * *' && 'compare') || 'digest' }}
         run: python auto_post.py
