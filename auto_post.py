@@ -14,10 +14,22 @@ except Exception:
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "@CholloOficial")
 CG_API_KEY = os.environ.get("COINGECKO_API_KEY")
-POST_TYPE = os.environ.get("POST_TYPE", "gainers3")  # gainers3 | losers3 | trending3 | digest | swap | alert | tip
+POST_TYPE = os.environ.get("POST_TYPE", "gainers3")  # gainers3 | losers3 | trending3 | digest | swap | compare | alert | tip
 SLOT = os.environ.get("POST_SLOT", "apertura")
 
 CARD_IMAGE_PATH = "chollo_card.png"
+
+# --- Comparador de swaps (usa /quotes de Cholloswap en Railway) ---
+API_URL = os.environ.get("API_URL", "").rstrip("/")
+MINI_APP_URL = os.environ.get("MINI_APP_URL", "").rstrip("/")   # ej: https://t.me/ChollooOficial_bot/app
+MIN_PLATFORMS = int(os.environ.get("MIN_PLATFORMS", "3"))
+MIN_DIFF_PCT = float(os.environ.get("MIN_DIFF_PCT", "1"))
+# formato: desde:hasta:cantidad  (la moneda puede llevar red: usdt:trx)
+COMPARE_PAIRS = [
+    x.strip().split(":") for x in
+    os.environ.get("COMPARE_PAIRS", "btc:eth:0.01,eth:usdt:0.5,sol:usdt:5,ltc:btc:2").split(",")
+    if x.strip()
+]
 
 BOT_URL = "https://t.me/ChollooOficial_bot"
 SHOW_COINGECKO_BUTTON = False
@@ -559,6 +571,79 @@ def generate_volatility_alert(data):
     return text, img, buttons
 
 
+def fmt_amount(n):
+    text = f"{n:.4f}" if n >= 1 else f"{n:.6f}"
+    return text.rstrip("0").rstrip(".")
+
+
+def get_swap_quotes(frm, to, amount):
+    if not API_URL:
+        print("API_URL no está configurado.")
+        return None
+    try:
+        r = requests.get(f"{API_URL}/quotes", params={"from": frm, "to": to, "amount": amount}, timeout=45)
+        return r.json() if r.status_code == 200 else None
+    except Exception as e:
+        print(f"Error /quotes: {e}")
+        return None
+
+
+def generate_swap_compare(data):
+    """Comparación real de tasas entre plataformas. Devuelve None si no vale la pena publicar."""
+    if not COMPARE_PAIRS:
+        return None
+    today = datetime.now(MADRID).date()
+    pair = COMPARE_PAIRS[today.toordinal() % len(COMPARE_PAIRS)]
+    frm, to, amount = pair[0], pair[1], pair[2]
+    q = get_swap_quotes(frm, to, amount)
+    if not q:
+        return None
+
+    results = sorted(
+        [x for x in (q.get("results") or []) if (x.get("amountOut") or 0) > 0],
+        key=lambda x: x["amountOut"],
+        reverse=True,
+    )
+    if len(results) < MIN_PLATFORMS:
+        print(f"Pocas plataformas ({len(results)}); no se publica.")
+        return None
+    best, worst = results[0], results[-1]
+    diff = (best["amountOut"] - worst["amountOut"]) / worst["amountOut"] * 100
+    if diff < MIN_DIFF_PCT:
+        print(f"Diferencia {diff:.2f}% < {MIN_DIFF_PCT}%; no se publica.")
+        return None
+
+    F, T = frm.upper(), to.upper()
+    lines = [f"Cambias <b>{esc(amount)} {esc(F)}</b>", ""]
+    for i, x in enumerate(results[:5], start=1):
+        lines.append(f"{i}. {esc(x['label'])}: <b>{fmt_amount(x['amountOut'])} {esc(T)}</b>")
+    lines += ["", f"Ahorro: <b>{fmt_amount(best['amountOut'] - worst['amountOut'])} {esc(T)}</b>"]
+
+    by_sym = {c["symbol"]: c for c in data}
+    coins = [by_sym[s] for s in (frm, to) if s in by_sym]
+    img = None
+    if coins:
+        img = render_chollo_card(
+            "🔁",
+            f"Mejor tasa {F} → {T}",
+            coins,
+            extra_banner=f"<span>Mejor: <b>{esc(best['label'])}</b></span><span>+{diff:.2f}% vs la peor</span>",
+        )
+
+    text = format_unified_post(
+        "🔁",
+        f"{F} a {T}: {best['label']} da un {diff:.2f}% más que {worst['label']}",
+        lines,
+        "💡 Tasas estimadas: cambian cada minuto. Compara antes de cambiar.",
+        f"#{re.sub(r'[^A-Za-z0-9_]', '', F)} #{re.sub(r'[^A-Za-z0-9_]', '', T)} #Swap #Chollo",
+    )
+    buttons = None
+    if MINI_APP_URL:
+        start = re.sub(r"[^A-Za-z0-9_-]", "-", f"{frm}_{to}_ch")
+        buttons = keyboard([[("Comparar ahora", f"{MINI_APP_URL}?startapp={start}")]])
+    return text, img, buttons
+
+
 TIPS = [
     ("Verifica dirección y red", "Las transferencias en blockchain son irreversibles. Confirma siempre la red exacta antes de enviar."),
     ("Comisiones de red (Gas)", "El coste varía según la congestión de cada red. Revisa el importe neto antes de confirmar."),
@@ -598,6 +683,12 @@ def main():
         text, img, buttons = generate_top3(data, mode="trending")
     elif POST_TYPE == "swap":
         text, img, buttons = generate_swap_post(data)
+    elif POST_TYPE == "compare":
+        res = generate_swap_compare(data)
+        if not res:
+            print("No hay comparación publicable ahora.")
+            return
+        text, img, buttons = res
     elif POST_TYPE == "tip":
         text, img, buttons = generate_tip(data)
     elif POST_TYPE == "digest":
