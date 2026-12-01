@@ -5,6 +5,7 @@ on:
     - cron: '0 12 * * *'         # Top 3 Ganadoras
     - cron: '0 16 * * *'         # Top 3 Tendencia
     - cron: '0 20 * * *'         # Top 3 Perdedoras / Swap
+    - cron: '0 18 * * *'         # Comparador de swaps (real)
     - cron: '30 9,13,17,21 * * *' # Alerta de volatilidad (solo si hay)
   workflow_dispatch:
     inputs:
@@ -19,6 +20,7 @@ on:
           - trending3
           - digest
           - swap
+          - compare
           - alert
           - tip
 jobs:
@@ -40,5 +42,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
           CHANNEL_ID: "@CholloOficial"
-          POST_TYPE: ${{ github.event.inputs.post_type || (github.event.schedule == '0 7 * * *' && 'digest') || (github.event.schedule == '0 12 * * *' && 'gainers3') || (github.event.schedule == '0 16 * * *' && 'trending3') || (github.event.schedule == '0 20 * * *' && 'losers3') || 'alert' }}
+          API_URL: ${{ secrets.API_URL }}
+          MINI_APP_URL: ${{ secrets.MINI_APP_URL }}
+          POST_TYPE: ${{ github.event.inputs.post_type || (github.event.schedule == '0 7 * * *' && 'digest') || (github.event.schedule == '0 12 * * *' && 'gainers3') || (github.event.schedule == '0 16 * * *' && 'trending3') || (github.event.schedule == '0 20 * * *' && 'losers3') || (github.event.schedule == '0 18 * * *' && 'compare') || 'alert' }}
         run: python auto_post.py
