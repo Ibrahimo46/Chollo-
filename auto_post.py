@@ -185,7 +185,7 @@ def compact_eur(n):
 
 # ---------- Generador de Tarjeta Visual Chollo ----------
 def build_sparkline_svg(prices, is_positive):
-    color = "#22c55e" if is_positive else "#f87171"
+    color = "#16a34a" if is_positive else "#dc2626"
     fill_id = "gradPos" if is_positive else "gradNeg"
     if not prices or len(prices) < 2:
         pts = "0,35 50,32 100,36 150,30 200,34"
@@ -204,7 +204,7 @@ def build_sparkline_svg(prices, is_positive):
     <svg viewBox="0 0 200 56" class="spark">
       <defs>
         <linearGradient id="{fill_id}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="{color}" stop-opacity="0.28"/>
+          <stop offset="0%" stop-color="{color}" stop-opacity="0.18"/>
           <stop offset="100%" stop-color="{color}" stop-opacity="0.0"/>
         </linearGradient>
       </defs>
@@ -259,13 +259,14 @@ def render_chollo_card(section_badge, section_title, coins, extra_banner=None, o
   * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }}
   body {{
     width: 680px;
-    background: #0b0f19;
-    color: #f8fafc;
+    background: #eef2f7;
+    color: #0f172a;
     padding: 24px;
   }}
   .wrapper {{
-    background: linear-gradient(180deg, #111827 0%, #0b0f19 100%);
-    border: 1px solid #1e293b;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
     border-radius: 24px;
     padding: 22px;
   }}
@@ -274,7 +275,7 @@ def render_chollo_card(section_badge, section_title, coins, extra_banner=None, o
     align-items: center;
     justify-content: space-between;
     padding-bottom: 18px;
-    border-bottom: 1px solid #1e293b;
+    border-bottom: 1px solid #e2e8f0;
     margin-bottom: 18px;
   }}
   .brand {{
@@ -293,7 +294,7 @@ def render_chollo_card(section_badge, section_title, coins, extra_banner=None, o
     font-weight: 900;
     font-size: 24px;
     color: #ffffff;
-    box-shadow: 0 4px 14px rgba(239, 68, 68, 0.35);
+    box-shadow: 0 4px 14px rgba(239, 68, 68, 0.25);
   }}
   .brand-name {{
     font-size: 23px;
@@ -301,8 +302,8 @@ def render_chollo_card(section_badge, section_title, coins, extra_banner=None, o
     letter-spacing: -0.3px;
   }}
   .pill {{
-    background: #1e293b;
-    color: #94a3b8;
+    background: #f1f5f9;
+    color: #475569;
     font-size: 13px;
     font-weight: 600;
     padding: 6px 14px;
@@ -317,7 +318,7 @@ def render_chollo_card(section_badge, section_title, coins, extra_banner=None, o
   .sec-title {{
     font-size: 18px;
     font-weight: 700;
-    color: #f1f5f9;
+    color: #0f172a;
   }}
   .sec-sub {{
     font-size: 13px;
@@ -330,8 +331,8 @@ def render_chollo_card(section_badge, section_title, coins, extra_banner=None, o
     gap: 14px;
   }}
   .coin-card {{
-    background: #131b2e;
-    border: 1px solid #1f2a44;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
     border-radius: 18px;
     padding: 16px;
     display: flex;
@@ -354,12 +355,12 @@ def render_chollo_card(section_badge, section_title, coins, extra_banner=None, o
     width: 32px;
     height: 32px;
     border-radius: 50%;
-    background: #0f172a;
+    background: #e2e8f0;
   }}
   .sym {{
     font-size: 16px;
     font-weight: 800;
-    color: #ffffff;
+    color: #0f172a;
   }}
   .cname {{
     font-size: 11px;
@@ -382,23 +383,23 @@ def render_chollo_card(section_badge, section_title, coins, extra_banner=None, o
   .price {{
     font-size: 18px;
     font-weight: 800;
-    color: #f8fafc;
+    color: #0f172a;
     margin-bottom: 4px;
   }}
   .chg {{
     font-size: 14px;
     font-weight: 700;
   }}
-  .pos {{ color: #22c55e; }}
-  .neg {{ color: #f87171; }}
+  .pos {{ color: #16a34a; }}
+  .neg {{ color: #dc2626; }}
   .banner {{
     margin-top: 16px;
-    background: #0f172a;
-    border: 1px solid #1e293b;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
     border-radius: 14px;
     padding: 12px 16px;
     font-size: 14px;
-    color: #cbd5e1;
+    color: #334155;
     display: flex;
     justify-content: space-between;
     align-items: center;
