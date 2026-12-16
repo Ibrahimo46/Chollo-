@@ -165,11 +165,11 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
           font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
         }}
         .card {{
-          width: 920px;
+          width: 600px;
           background: #111827;
           border: 1px solid #1F2937;
-          border-radius: 22px;
-          padding: 24px;
+          border-radius: 20px;
+          padding: 20px;
           direction: rtl;
           text-align: right;
           color: #F8FAFC;
@@ -179,7 +179,7 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
           flex-direction: row;
           justify-content: space-between;
           align-items: flex-start;
-          gap: 20px;
+          gap: 16px;
         }}
         .info-col {{
           flex: 1;
@@ -188,57 +188,58 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
         }}
         .badge {{
           display: inline-block;
-          padding: 6px 14px;
+          padding: 5px 12px;
           border-radius: 999px;
           background: {status_color}22;
           color: {status_color};
           font-weight: 700;
-          font-size: 16px;
+          font-size: 14px;
         }}
         .title {{
-          font-size: 24px;
+          font-size: 23px;
           font-weight: 700;
-          margin: 12px 0 14px;
-          line-height: 1.45;
+          margin: 10px 0 12px;
+          line-height: 1.4;
           text-align: right;
         }}
         .price-wrap {{
           display: flex;
           justify-content: flex-start;
-          margin-bottom: 10px;
+          margin-bottom: 6px;
         }}
         .price-row {{
           display: inline-flex;
           flex-direction: row;
           direction: ltr;
           align-items: center;
-          gap: 14px;
+          gap: 10px;
+          flex-wrap: wrap;
         }}
         .price {{
-          font-size: 32px;
+          font-size: 28px;
           font-weight: 800;
           color: #4ADE80;
           white-space: nowrap;
         }}
         .old-price {{
-          font-size: 20px;
+          font-size: 18px;
           color: #94A3B8;
           text-decoration: line-through;
           white-space: nowrap;
         }}
         .meta {{
-          font-size: 18px;
+          font-size: 16px;
           color: #CBD5E1;
           white-space: nowrap;
         }}
         .product-frame {{
-          width: 170px;
-          height: 170px;
+          width: 135px;
+          height: 135px;
           flex-shrink: 0;
           background: radial-gradient(circle at top, #1E293B 0%, #0F172A 100%);
           border: 1px solid #2A384D;
-          border-radius: 18px;
-          padding: 12px;
+          border-radius: 16px;
+          padding: 10px;
           display: flex;
           align-items: center;
           justify-content: center;
@@ -255,10 +256,10 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
           background: #1E293B;
           border-right: 4px solid #38BDF8;
           border-radius: 12px;
-          padding: 14px 16px;
-          margin-top: 12px;
-          font-size: 18px;
-          line-height: 1.55;
+          padding: 12px 14px;
+          margin-top: 10px;
+          font-size: 17px;
+          line-height: 1.5;
           direction: rtl;
           text-align: right;
         }}
@@ -274,7 +275,7 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
               <div class="price-row">
                 <span class="price">{price}</span>
                 {old_price_html}
-                <span class="meta">⭐ {rating}  |  🛒 {orders}</span>
+                <span class="meta">⭐ {rating} | 🛒 {orders}</span>
               </div>
             </div>
           </div>
@@ -295,7 +296,7 @@ async def render_card_png(html_content: str, output_path: str = "card.png") -> s
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         page = await browser.new_page(
-            viewport={"width": 1000, "height": 900},
+            viewport={"width": 700, "height": 900},
             device_scale_factor=2,
         )
         await page.set_content(html_content, wait_until="networkidle")
@@ -385,7 +386,7 @@ async def main():
     safe_price = html.escape(deal["price"])
     caption = (
         f"<b>{safe_title}</b>\n"
-        f"السعر الحالي: <b>{safe_price}</b>"
+        f'السعر الحالي: <b dir="ltr">{safe_price}</b>'
     )
 
     send_photo_to_telegram(
