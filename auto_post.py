@@ -1,11 +1,14 @@
 import os
 import re
+import io
 import json
 import html
 import time
+import base64
 import hashlib
 import requests
 from datetime import datetime, timezone
+from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 try:
@@ -14,7 +17,7 @@ try:
 except Exception:
     MADRID = timezone.utc
 
-# ================== الإعدادات الأساسية ==================
+# ================== الإعدادات ==================
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "@CholloOficial")
 
@@ -22,22 +25,24 @@ APP_KEY = os.environ.get("ALIEXPRESS_APP_KEY")
 APP_SECRET = os.environ.get("ALIEXPRESS_APP_SECRET")
 TRACKING_ID = os.environ.get("TRACKING_ID", "chollo_telegram")
 
+# اختياري: لدعم جلب صور المراجعات بدون حجب IP
+SCRAPER_API_KEY = os.environ.get("SCRAPER_API_KEY", "").strip()
+
 POST_TYPE = os.environ.get("POST_TYPE", "review").strip().lower()
 CUSTOM_KEYWORD = os.environ.get("CUSTOM_KEYWORD", "").strip()
 
 POSTED_FILE = "posted.json"
 CARD_IMAGE_PATH = "chollo_card.png"
 
-# مجال موحّد: Coche y Gadgets (بدون عشوائية)
+# مجال موحّد: إكسسوارات وتقنيات السيارة
 NICHE_KEYWORDS = [
+    "cargador coche",
     "soporte movil coche",
     "aspirador coche",
-    "cargador coche",
     "organizador coche",
     "lampara led coche",
 ]
 
-# كلمات لا نريدها في العنوان (ملحقات صغيرة/غير ذات صلة)
 BAD_ACCESSORY_WORDS = [
     "cinta", "correa", "funda", "carcasa", "pegatina", "sticker",
     "anillo", "dedo", "cadena", "llavero", "collar", "bolsa basura"
@@ -203,7 +208,6 @@ def parse_rating_5(p):
 
 
 def compute_real_discount(p):
-    """حساب الخصم الحقيقي من السعر الأصلي وسعر البيع"""
     try:
         sale = float(p.get("target_sale_price") or 0)
         orig = float(p.get("original_price") or 0)
@@ -229,7 +233,6 @@ def is_relevant(p, keyword):
     toks = core_tokens(keyword)
     if toks and not any(t in title for t in toks):
         return False
-    # استبعاد الملحقات الصغيرة غير المرغوبة
     if not any(b in keyword.lower() for b in BAD_ACCESSORY_WORDS):
         for bad in BAD_ACCESSORY_WORDS:
             if bad in title:
@@ -237,7 +240,7 @@ def is_relevant(p, keyword):
     return True
 
 
-def is_valid(p, keyword, min_rating=4.2, min_price=4.0):
+def is_valid(p, keyword, min_rating=4.2, min_price=5.0):
     if not p.get("promotion_link") or not p.get("product_main_image_url"):
         return False
     if parse_rating_5(p) < min_rating:
@@ -267,14 +270,97 @@ def save_posted(posted_set):
         json.dump(list(posted_set), f, ensure_ascii=False)
 
 
+# ================== قص الهوامش البيضاء + Base64 ==================
+def image_url_to_cropped_data_uri(url, cover_mode=False):
+    """
+    يحمّل الصورة، يقص الهوامش البيضاء تلقائياً (Auto-Trim)،
+    ويرجع data URI جاهز لـ Playwright لضمان عدم فشل التحميل وملء الإطار.
+    """
+    try:
+        if url.startswith("//"):
+            url = "https:" + url
+        r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        img = Image.open(io.BytesIO(r.content)).convert("RGB")
+
+        if not cover_mode:
+            # قص الهوامش البيضاء
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            diff = ImageChops.difference(img, bg)
+            diff = ImageChops.add(diff, diff, 2.0, -15)
+            bbox = diff.getbbox()
+            if bbox:
+                pad_x = int((bbox[2] - bbox[0]) * 0.04)
+                pad_y = int((bbox[3] - bbox[1]) * 0.04)
+                x1 = max(0, bbox[0] - pad_x)
+                y1 = max(0, bbox[1] - pad_y)
+                x2 = min(img.width, bbox[2] + pad_x)
+                y2 = min(img.height, bbox[3] + pad_y)
+                if (x2 - x1) > 80 and (y2 - y1) > 80:
+                    img = img.crop((x1, y1, x2, y2))
+
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=90)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}"
+    except Exception as e:
+        print(f"⚠️ Error cargando imagen {url}: {e}")
+        return url
+
+
 # ================== جلب صور المراجعات ==================
+def fetch_via_scraper(url):
+    if not SCRAPER_API_KEY:
+        return None
+    try:
+        api = "https://api.scraperapi.com"
+        r = requests.get(
+            api,
+            params={"api_key": SCRAPER_API_KEY, "url": url, "country_code": "es"},
+            timeout=35,
+        )
+        if r.status_code == 200:
+            return r.text
+    except Exception as e:
+        print(f"⚠️ ScraperAPI error: {e}")
+    return None
+
+
+def extract_review_image_urls(text):
+    found = []
+    patterns = [
+        r'"imagePathList"\s*:\s*\[(.*?)\]',
+        r'"images"\s*:\s*\[(.*?)\]',
+        r'"reviewImages"\s*:\s*\[(.*?)\]',
+        r'"buyerReviewImages"\s*:\s*\[(.*?)\]',
+        r'"reviewImageList"\s*:\s*\[(.*?)\]',
+    ]
+    for pat in patterns:
+        for block in re.findall(pat, text, re.S | re.I):
+            urls = re.findall(r'(?:https?:)?//[^"\'\\\s]+\.(?:jpg|jpeg|png|webp)', block)
+            for u in urls:
+                if "kf/" in u or "S/" in u or "Q/" in u or "original" in u:
+                    found.append(fix_image_url(u))
+    seen, out = set(), []
+    for u in found:
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+
 def get_review_images(product_id):
-    """
-    محاولة جلب صور المراجعات الحقيقية:
-    1) Social Evaluation API (إن كانت الصلاحية مفعّلة)
-    2) استخراج من صفحة المنتج العامة
-    """
-    # 1) Official social API
+    pid = str(product_id)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/122.0 Mobile Safari/537.36"
+        ),
+        "Accept-Language": "es-ES,es;q=0.9",
+        "Cookie": "aep_usuc_f=site=glo&c_tp=EUR&region=ES&b_locale=es_ES",
+    }
+
+    # 1) Official Social API (يعمل فقط إذا فعّلت صلاحية Social)
     try:
         url = "https://api-sg.aliexpress.com/sync"
         params = {
@@ -284,7 +370,7 @@ def get_review_images(product_id):
             "format": "json",
             "v": "2.0",
             "sign_method": "md5",
-            "product_id": str(product_id),
+            "product_id": pid,
             "country_code": "ES",
             "page": "1",
             "page_size": "10",
@@ -292,9 +378,9 @@ def get_review_images(product_id):
         params["sign"] = sign_params(params)
         r = requests.get(url, params=params, timeout=15)
         data = r.json()
-        resp = data.get("aliexpress_social_product_evaluation_query_response", {})
         evals = (
-            resp.get("result", {})
+            data.get("aliexpress_social_product_evaluation_query_response", {})
+            .get("result", {})
             .get("result", {})
             .get("evaluations", {})
             .get("buyer_evaluation", [])
@@ -304,73 +390,53 @@ def get_review_images(product_id):
             for u in (ev.get("image_urls") or []):
                 imgs.append(fix_image_url(u))
         if imgs:
-            return imgs
+            print(f"✅ Review images (Social API) para {pid}: {len(imgs)}")
+            return imgs[:5]
     except Exception as e:
-        print(f"Social API no disponible ({product_id}): {e}")
+        print(f"ℹ️ Social API no disponible ({pid}): {e}")
 
-    # 2) Public page scraping (review images JSON)
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-        )
-    }
-    for url in (
-        f"https://es.aliexpress.com/item/{product_id}.html",
-        f"https://www.aliexpress.com/item/{product_id}.html",
-        f"https://m.aliexpress.com/item/{product_id}.html",
-    ):
+    # 2) Public review endpoints
+    review_endpoints = [
+        f"https://feedback.aliexpress.com/pc/searchEvaluation.do?productId={pid}&lang=es&country=ES&page=1&pageSize=20&filter=withPictures&sort=complex_default",
+        f"https://www.aliexpress.com/aeglodetailweb/api/reviews/list?productId={pid}&current=1&size=20&filter=withPictures&sort=complex_default&locale=es_ES&currency=EUR",
+        f"https://m.aliexpress.com/item/{pid}.html",
+        f"https://es.aliexpress.com/item/{pid}.html",
+    ]
+    for ep in review_endpoints:
+        # محاولة مباشرة
         try:
-            r = requests.get(url, headers=headers, timeout=15)
-            if r.status_code != 200:
-                continue
-            text = r.text
-            # البحث عن صور مرتبطة بالمراجعات
-            patterns = [
-                r'"reviewImages"\s*:\s*\[(.*?)\]',
-                r'"buyerReviewImages"\s*:\s*\[(.*?)\]',
-                r'"reviewImageList"\s*:\s*\[(.*?)\]',
-            ]
-            found = []
-            for pat in patterns:
-                for block in re.findall(pat, text, re.S | re.I):
-                    urls = re.findall(r'(?:https?:)?//[^"\'\\\s]+\.(?:jpg|jpeg|png|webp)', block)
-                    for u in urls:
-                        found.append(fix_image_url(u))
-            if found:
-                # إزالة التكرار والحفاظ على أول 5
-                seen, out = set(), []
-                for u in found:
-                    if u not in seen:
-                        seen.add(u)
-                        out.append(u)
-                if out:
-                    return out[:5]
+            r = requests.get(ep, headers=headers, timeout=15)
+            if r.status_code == 200 and r.text:
+                urls = extract_review_image_urls(r.text)
+                if urls:
+                    print(f"✅ Review images (direct) para {pid}: {len(urls)}")
+                    return urls[:5]
         except Exception:
-            continue
+            pass
+
+        # محاولة عبر ScraperAPI إذا وُجد مفتاح
+        if SCRAPER_API_KEY:
+            txt = fetch_via_scraper(ep)
+            if txt:
+                urls = extract_review_image_urls(txt)
+                if urls:
+                    print(f"✅ Review images (ScraperAPI) para {pid}: {len(urls)}")
+                    return urls[:5]
 
     return []
 
 
-def best_image_for_product(p, prefer_review=True):
+def get_product_images(p):
     """
-    يعيد (url, is_review_photo)
+    يرجع (main_uri, cover_mode, is_review)
     """
     pid = p.get("product_id")
-    if prefer_review and pid:
-        rev = get_review_images(pid)
-        if rev:
-            return rev[0], True
+    rev_urls = get_review_images(pid)
+    if rev_urls:
+        return image_url_to_cropped_data_uri(rev_urls[0], cover_mode=True), True, True
 
-    # fallback: معرض صور المنتج
-    smalls = p.get("product_small_image_urls") or []
-    if isinstance(smalls, dict):
-        smalls = smalls.get("string") or []
-    for u in smalls:
-        if u:
-            return fix_image_url(u), False
-
-    return fix_image_url(p.get("product_main_image_url")), False
+    main_url = fix_image_url(p.get("product_main_image_url"))
+    return image_url_to_cropped_data_uri(main_url, cover_mode=False), False, False
 
 
 # ================== اختيار المنتجات ==================
@@ -381,40 +447,45 @@ def pick_single(products, posted, keyword):
     return None
 
 
+def primary_token(title):
+    toks = [t for t in re.findall(r"[a-záéíóúñ]+", (title or "").lower()) if len(t) >= 5 and t not in STOPWORDS]
+    return toks[0] if toks else ""
+
+
 def pick_pair(products, posted, keyword):
+    k_toks = core_tokens(keyword)
     cands = []
     for p in products:
-        if not is_valid(p, keyword) or str(p.get("product_id")) in posted:
+        if not is_valid(p, keyword, min_price=8.0) or str(p.get("product_id")) in posted:
+            continue
+        title = (p.get("product_title") or "").lower()
+        if k_toks and not all(t in title for t in k_toks[:1]):
             continue
         try:
             price = float(p.get("target_sale_price", "0"))
-            # فلترة إضافية للمقارنة: يجب أن يكون المنتجان بنفس النوع الأساسي
-            if price < 5.0:
-                continue
             cands.append((price, p))
         except Exception:
             continue
+
     if len(cands) < 2:
         return None, None
 
     cands.sort(key=lambda x: x[0])
     cheap = cands[0][1]
+    cheap_tok = primary_token(cheap.get("product_title"))
 
-    # نبحث عن منتج أغلى بنسبة 1.5x إلى 5x من الاقتصادي
     expensive = None
     for price, p in reversed(cands[1:]):
         ratio = price / cands[0][0]
-        if 1.5 <= ratio <= 5.0:
-            expensive = p
-            break
-    if not expensive:
-        expensive = cands[-1][1]
+        if not (1.5 <= ratio <= 4.0):
+            continue
+        p_tok = primary_token(p.get("product_title"))
+        if cheap_tok and p_tok and cheap_tok != p_tok:
+            continue
+        expensive = p
+        break
 
-    # التأكد من تشابه الكلمة الأساسية في العنوانين
-    t1 = (cheap.get("product_title") or "").lower()
-    t2 = (expensive.get("product_title") or "").lower()
-    toks = core_tokens(keyword)
-    if toks and not (any(t in t1 for t in toks) and any(t in t2 for t in toks)):
+    if not expensive:
         return None, None
 
     return cheap, expensive
@@ -454,7 +525,7 @@ def pick_triple(products, posted, keyword):
 def pick_flash(products, posted, keyword):
     best, best_d = None, 0
     for p in products:
-        if not is_valid(p, keyword, min_rating=4.0, min_price=5.0):
+        if not is_valid(p, keyword, min_rating=4.0, min_price=8.0):
             continue
         if str(p.get("product_id")) in posted:
             continue
@@ -467,43 +538,53 @@ def pick_flash(products, posted, keyword):
 # ================== تصميم البطاقات (Playwright) ==================
 BASE_CSS = """
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; }
-  body { width: 800px; background: #0e1621; color: #ffffff; padding: 20px; }
-  .wrapper { background: #182533; border-radius: 20px; padding: 22px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); }
-  .header { display: flex; align-items: center; justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid #2b3a4a; margin-bottom: 16px; }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .logo-box { width: 42px; height: 42px; background: #ef4444; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 24px; color: #fff; }
-  .brand-name { font-size: 22px; font-weight: 800; color: #fff; }
-  .pill { background: #243447; color: #9fb3c8; font-size: 13px; font-weight: 700; padding: 6px 14px; border-radius: 999px; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; position: relative; }
-  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-  .card { background: #202f3f; border: 1px solid #2e4053; border-radius: 16px; padding: 12px; text-align: center; position: relative; }
-  .img-wrap { width: 100%; height: 300px; overflow: hidden; background: #ffffff; border-radius: 12px; margin-bottom: 10px; display: flex; align-items: center; justify-content: center; }
-  .img-wrap.cover img { width: 100%; height: 100%; object-fit: cover; transform: none; }
-  .img-wrap img { width: 100%; height: 100%; object-fit: contain; transform: scale(1.24); }
-  .card3 .img-wrap { height: 200px; }
-  .badge { display: inline-block; font-size: 12px; font-weight: 800; padding: 5px 12px; border-radius: 999px; color: #fff; margin-bottom: 6px; }
+  body { width: 720px; background: #0e1621; color: #ffffff; padding: 14px; }
+  .wrapper { background: #182533; border-radius: 18px; padding: 16px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); }
+  .header { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid #2b3a4a; margin-bottom: 12px; }
+  .brand { display: flex; align-items: center; gap: 8px; }
+  .logo-box { width: 34px; height: 34px; background: #ef4444; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 20px; color: #fff; }
+  .brand-name { font-size: 19px; font-weight: 800; color: #fff; }
+  .pill { background: #243447; color: #9fb3c8; font-size: 12px; font-weight: 700; padding: 5px 12px; border-radius: 999px; }
+  .img-wrap { width: 100%; height: 460px; overflow: hidden; background: #ffffff; border-radius: 14px; display: flex; align-items: center; justify-content: center; }
+  .img-wrap img { width: 100%; height: 100%; object-fit: contain; }
+  .img-wrap.cover img { object-fit: cover; }
+  .price { font-size: 26px; font-weight: 900; color: #4cd964; margin-top: 10px; text-align: center; }
+  .old { font-size: 14px; color: #8a9aa8; text-decoration: line-through; }
+  .rate { font-size: 15px; font-weight: 700; color: #f1c40f; margin-top: 4px; text-align: center; }
+  .badge { display: inline-block; font-size: 13px; font-weight: 800; padding: 5px 12px; border-radius: 999px; color: #fff; margin-bottom: 8px; }
   .b-blue { background: #3498db; }
   .b-orange { background: #e67e22; }
   .b-red { background: #e74c3c; }
   .b-green { background: #16a34a; }
-  .price { font-size: 22px; font-weight: 900; color: #4cd964; }
-  .old { font-size: 13px; color: #8a9aa8; text-decoration: line-through; }
-  .rate { font-size: 14px; font-weight: 700; color: #f1c40f; margin-top: 4px; }
-  .vs { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #e74c3c; color: #fff; font-weight: 900; font-size: 20px; padding: 10px 14px; border-radius: 50%; border: 4px solid #182533; }
-  .flash-hero { text-align: center; padding: 18px; background: linear-gradient(145deg, #2a1f16, #3a2a1f); border-radius: 16px; }
-  .flash-hero .img-wrap { height: 340px; }
+  .rev-badge { text-align: center; margin-top: 8px; }
+  /* تخطيط المقارنة العمودي: صورة كبيرة لكل منتج */
+  .comp-row { display: grid; grid-template-columns: 1.45fr 1fr; gap: 14px; align-items: center; background: #202f3f; border: 1px solid #2e4053; border-radius: 16px; padding: 12px; }
+  .comp-row .img-wrap { height: 280px; }
+  .comp-info { text-align: left; }
+  .comp-info .price { text-align: left; font-size: 24px; margin-top: 6px; }
+  .comp-info .old, .comp-info .rate { text-align: left; }
+  .vs-bar { text-align: center; margin: 10px 0; }
+  .vs-pill { display: inline-block; background: #e74c3c; color: #fff; font-weight: 900; font-size: 18px; padding: 6px 18px; border-radius: 999px; border: 3px solid #182533; }
+  /* Top 3 */
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .card3 { background: #202f3f; border: 1px solid #2e4053; border-radius: 14px; padding: 10px; text-align: center; }
+  .card3 .img-wrap { height: 210px; }
+  .card3 .price { font-size: 18px; }
+  /* Flash */
+  .flash-hero { text-align: center; padding: 14px; background: linear-gradient(145deg, #2a1f16, #3a2a1f); border-radius: 16px; }
   .flash-tag { font-size: 24px; font-weight: 900; color: #ff6b6b; margin-bottom: 8px; }
-  .footer-bar { margin-top: 14px; background: #202f3f; border-left: 4px solid #f1c40f; padding: 10px 14px; border-radius: 8px; font-size: 14px; color: #dce6f0; text-align: center; }
+  .flash-hero .img-wrap { height: 480px; }
+  .footer-bar { margin-top: 12px; background: #202f3f; border-left: 4px solid #f1c40f; padding: 8px 12px; border-radius: 8px; font-size: 13px; color: #dce6f0; text-align: center; }
 """
 
 
-def screenshot_html(html_doc, out_path, height=600):
+def screenshot_html(html_doc, out_path, height=800):
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 800, "height": height}, device_scale_factor=2)
+            page = browser.new_page(viewport={"width": 720, "height": height}, device_scale_factor=2)
             page.set_content(html_doc, wait_until="networkidle")
-            page.wait_for_timeout(1200)
+            page.wait_for_timeout(900)
             page.locator("body").screenshot(path=out_path)
             browser.close()
         return out_path if os.path.exists(out_path) else None
@@ -513,71 +594,78 @@ def screenshot_html(html_doc, out_path, height=600):
 
 
 def render_review_card(p):
-    img, is_rev = best_image_for_product(p, prefer_review=True)
-    badge_rev = '<div class="badge b-green" style="margin-top:6px">📸 Foto real de comprador</div>' if is_rev else ""
-    img_cls = "img-wrap cover" if is_rev else "img-wrap"
+    uri, is_cover, is_review = get_product_images(p)
+    cls = "img-wrap cover" if is_cover else "img-wrap"
+    rev_html = '<div class="rev-badge"><span class="badge b-green">📸 Foto real de comprador</span></div>' if is_review else ""
     html_doc = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><style>{BASE_CSS}</style></head><body>
     <div class="wrapper">
       <div class="header">
         <div class="brand"><div class="logo-box">C</div><div class="brand-name">Chollo</div></div>
         <div class="pill">Análisis y Oferta</div>
       </div>
-      <div class="card">
-        <div class="{img_cls}"><img src="{esc(img)}" onerror="this.style.opacity=0.2"/></div>
-        {badge_rev}
-        <div class="price">{fmt_price(p.get('target_sale_price'))} <span class="old">{fmt_price(p.get('original_price'))}</span></div>
-        <div class="rate">⭐ {parse_rating_5(p):.1f}/5 &nbsp;|&nbsp; 🔥 -{compute_real_discount(p)}%</div>
-      </div>
+      <div class="{cls}"><img src="{uri}"/></div>
+      {rev_html}
+      <div class="price">{fmt_price(p.get('target_sale_price'))} <span class="old">{fmt_price(p.get('original_price'))}</span></div>
+      <div class="rate">⭐ {parse_rating_5(p):.1f}/5 &nbsp;|&nbsp; 🔥 -{compute_real_discount(p)}%</div>
       <div class="footer-bar">✅ Buena relación calidad-precio · Envío a España</div>
     </div></body></html>"""
-    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=680)
+    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=780)
 
 
 def render_comparison_card(p_a, p_b):
-    img_a, is_rev_a = best_image_for_product(p_a, prefer_review=True)
-    img_b, is_rev_b = best_image_for_product(p_b, prefer_review=True)
-    cls_a = "img-wrap cover" if is_rev_a else "img-wrap"
-    cls_b = "img-wrap cover" if is_rev_b else "img-wrap"
+    uri_a, cover_a, rev_a = get_product_images(p_a)
+    uri_b, cover_b, rev_b = get_product_images(p_b)
+    cls_a = "img-wrap cover" if cover_a else "img-wrap"
+    cls_b = "img-wrap cover" if cover_b else "img-wrap"
+    badge_a = "📸 Foto real" if rev_a else f"-{compute_real_discount(p_a)}%"
+    badge_b = "📸 Foto real" if rev_b else f"-{compute_real_discount(p_b)}%"
+
     html_doc = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><style>{BASE_CSS}</style></head><body>
     <div class="wrapper">
       <div class="header">
         <div class="brand"><div class="logo-box">C</div><div class="brand-name">Chollo</div></div>
         <div class="pill">Comparativa A vs B</div>
       </div>
-      <div class="grid2">
-        <div class="card">
+
+      <div class="comp-row">
+        <div class="{cls_a}"><img src="{uri_a}"/></div>
+        <div class="comp-info">
           <span class="badge b-blue">OPCIÓN ECONÓMICA</span>
-          <div class="{cls_a}"><img src="{esc(img_a)}" onerror="this.style.opacity=0.2"/></div>
           <div class="price">{fmt_price(p_a.get('target_sale_price'))}</div>
           <div class="old">antes {fmt_price(p_a.get('original_price'))}</div>
-          <div class="rate">⭐ {parse_rating_5(p_a):.1f}/5 · -{compute_real_discount(p_a)}%</div>
+          <div class="rate">⭐ {parse_rating_5(p_a):.1f}/5 · {badge_a}</div>
         </div>
-        <div class="card">
+      </div>
+
+      <div class="vs-bar"><span class="vs-pill">VS</span></div>
+
+      <div class="comp-row">
+        <div class="{cls_b}"><img src="{uri_b}"/></div>
+        <div class="comp-info">
           <span class="badge b-orange">MEJOR CALIDAD</span>
-          <div class="{cls_b}"><img src="{esc(img_b)}" onerror="this.style.opacity=0.2"/></div>
           <div class="price">{fmt_price(p_b.get('target_sale_price'))}</div>
           <div class="old">antes {fmt_price(p_b.get('original_price'))}</div>
-          <div class="rate">⭐ {parse_rating_5(p_b):.1f}/5 · -{compute_real_discount(p_b)}%</div>
+          <div class="rate">⭐ {parse_rating_5(p_b):.1f}/5 · {badge_b}</div>
         </div>
-        <div class="vs">VS</div>
       </div>
+
       <div class="footer-bar">🏆 ¿Cuál merece la pena? Descubre el veredicto abajo</div>
     </div></body></html>"""
-    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=620)
+    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=820)
 
 
 def render_top3_card(products):
     cards = []
     badges = [("b-blue", "TOP #1"), ("b-orange", "TOP #2"), ("b-red", "TOP #3")]
     for i, p in enumerate(products):
-        img, is_rev = best_image_for_product(p, prefer_review=True)
+        uri, is_cover, is_rev = get_product_images(p)
         cls, label = badges[i]
-        img_cls = "img-wrap cover" if is_rev else "img-wrap"
+        cls_img = "img-wrap cover" if is_cover else "img-wrap"
         cards.append(f"""
-        <div class="card card3">
+        <div class="card3">
           <span class="badge {cls}">{label}</span>
-          <div class="{img_cls}"><img src="{esc(img)}" onerror="this.style.opacity=0.2"/></div>
-          <div class="price" style="font-size:18px">{fmt_price(p.get('target_sale_price'))}</div>
+          <div class="{cls_img}"><img src="{uri}"/></div>
+          <div class="price">{fmt_price(p.get('target_sale_price'))}</div>
           <div class="old">antes {fmt_price(p.get('original_price'))}</div>
           <div class="rate">⭐ {parse_rating_5(p):.1f}/5 · -{compute_real_discount(p)}%</div>
         </div>""")
@@ -590,12 +678,13 @@ def render_top3_card(products):
       <div class="grid3">{''.join(cards)}</div>
       <div class="footer-bar">🥇 Ofertas seleccionadas para España · Envío disponible</div>
     </div></body></html>"""
-    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=580)
+    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=520)
 
 
 def render_flash_card(p):
-    img, is_rev = best_image_for_product(p, prefer_review=True)
-    img_cls = "img-wrap cover" if is_rev else "img-wrap"
+    uri, is_cover, is_rev = get_product_images(p)
+    cls = "img-wrap cover" if is_cover else "img-wrap"
+    rev_html = '<div class="rev-badge"><span class="badge b-green">📸 Foto real de comprador</span></div>' if is_rev else ""
     html_doc = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><style>{BASE_CSS}</style></head><body>
     <div class="wrapper">
       <div class="header">
@@ -604,14 +693,15 @@ def render_flash_card(p):
       </div>
       <div class="flash-hero">
         <div class="flash-tag">🚨 -{compute_real_discount(p)}% POR TIEMPO LIMITADO</div>
-        <div class="{img_cls}"><img src="{esc(img)}" onerror="this.style.opacity=0.2"/></div>
+        <div class="{cls}"><img src="{uri}"/></div>
+        {rev_html}
         <div class="price" style="font-size:30px">{fmt_price(p.get('target_sale_price'))}</div>
         <div class="old" style="font-size:16px">antes {fmt_price(p.get('original_price'))}</div>
         <div class="rate">⭐ {parse_rating_5(p):.1f}/5 · Envío a España</div>
       </div>
       <div class="footer-bar">⚡ ¡Corre, el stock vuela!</div>
     </div></body></html>"""
-    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=700)
+    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=840)
 
 
 # ================== نصوص المنشورات ==================
