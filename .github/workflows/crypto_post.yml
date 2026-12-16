@@ -2,8 +2,8 @@ name: AliExpress Deal Card Auto Post
 
 on:
   schedule:
-    - cron: "0 */3 * * *"   # يعمل كل 3 ساعات — عدّل التوقيت حسب رغبتك
-  workflow_dispatch:          # يتيح لك تشغيله يدوياً من GitHub للتجربة
+    - cron: "0 */3 * * *"   # يعمل تلقائياً كل 3 ساعات — عدّل التوقيت حسب رغبتك
+  workflow_dispatch:          # يتيح لك تشغيله يدوياً من تبويب Actions للتجربة
 
 jobs:
   run-card-poster:
@@ -32,4 +32,5 @@ jobs:
           ALI_TRACKING_ID: ${{ secrets.TRACKING_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          TEST_CHAT_ID: ${{ secrets.TEST_CHAT_ID }}
         run: python auto_post.py
