@@ -6,12 +6,14 @@ import json
 import os
 import re
 from urllib.parse import parse_qs, urlparse
-import requests
+
 from PIL import Image
 from playwright.async_api import async_playwright
+import requests
 
 try:
     from rembg import remove as remove_bg
+
     REMBG_AVAILABLE = True
 except ImportError:
     REMBG_AVAILABLE = False
@@ -33,10 +35,7 @@ DEFAULT_HEADERS = {
 
 
 def resolve_url(raw_url: str, timeout: int = 15) -> str:
-    """
-    يفك الروابط القصيرة (مثل a.aliexpress.com أو s.click.aliexpress.com)
-    ويتبع التحويلات للوصول إلى الرابط النهائي.
-    """
+    """يفك الروابط القصيرة (مثل a.aliexpress.com أو s.click.aliexpress.com) ويتبع التحويلات."""
     url = (raw_url or "").strip()
     if not url:
         return ""
@@ -51,7 +50,6 @@ def resolve_url(raw_url: str, timeout: int = 15) -> str:
             if resp.url:
                 current_url = resp.url
 
-            # أحياناً يكون رابط التحويل داخل وسم meta refresh أو query مثل redirectUrl
             parsed = urlparse(current_url)
             qs = parse_qs(parsed.query)
             for key in ("redirectUrl", "targetUrl", "url", "u"):
@@ -79,12 +77,10 @@ def extract_product_id(url: str) -> str | None:
     if not url:
         return None
 
-    # 1. صيغة /item/1005001234567890.html أو /i/1005001234567890.html
     match = re.search(r"/(?:item|i)/(\d{6,20})(?:\.html)?", url)
     if match:
         return match.group(1)
 
-    # 2. معاملات الاستعلام مثل ?productId=... أو &itemId=...
     parsed = urlparse(url)
     qs = parse_qs(parsed.query)
     for param in ("productId", "product_id", "itemId", "item_id", "objectId"):
@@ -93,7 +89,6 @@ def extract_product_id(url: str) -> str | None:
             if len(val) >= 6:
                 return val
 
-    # 3. احتياط عام إذا كان رقم منتج واضح في الرابط
     fallback = re.search(r"(?:item|product)[=_-](\d{8,20})", url, re.IGNORECASE)
     if fallback:
         return fallback.group(1)
@@ -102,10 +97,7 @@ def extract_product_id(url: str) -> str | None:
 
 
 def remove_background_to_data_uri(image_source: str) -> str:
-    """
-    يحوّل رابط صورة أو مسار صورة محلية إلى صورة مفرّغة الخلفية بصيغة Base64 Data URI
-    لتظهر بشكل موحّد داخل إطار البطاقة.
-    """
+    """يحوّل رابط صورة أو مسار صورة محلية إلى صورة مفرّغة الخلفية بصيغة Base64 Data URI."""
     if not image_source:
         return ""
 
@@ -146,7 +138,7 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
     tip = html.escape(str(deal.get("tip", "")))
 
     old_price_html = (
-        f'<span class="old-price" dir="ltr">{old_price}</span>' if old_price else ""
+        f'<span class="old-price">{old_price}</span>' if old_price else ""
     )
 
     product_box_html = ""
@@ -166,13 +158,11 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
         * {{
           box-sizing: border-box;
         }}
-        body {{
+        html, body {{
           margin: 0;
-          padding: 24px;
-          background: #0B1120;
-          color: #F8FAFC;
+          padding: 0;
+          background: transparent;
           font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
-          display: inline-block;
         }}
         .card {{
           width: 920px;
@@ -180,10 +170,13 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
           border: 1px solid #1F2937;
           border-radius: 22px;
           padding: 24px;
+          direction: rtl;
           text-align: right;
+          color: #F8FAFC;
         }}
         .top-row {{
           display: flex;
+          flex-direction: row;
           justify-content: space-between;
           align-items: flex-start;
           gap: 20px;
@@ -191,6 +184,7 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
         .info-col {{
           flex: 1;
           min-width: 0;
+          text-align: right;
         }}
         .badge {{
           display: inline-block;
@@ -208,29 +202,34 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
           line-height: 1.45;
           text-align: right;
         }}
-        .price-row {{
+        .price-wrap {{
           display: flex;
-          flex-wrap: wrap;
-          gap: 14px;
-          align-items: center;
+          justify-content: flex-start;
           margin-bottom: 10px;
+        }}
+        .price-row {{
+          display: inline-flex;
+          flex-direction: row;
+          direction: ltr;
+          align-items: center;
+          gap: 14px;
         }}
         .price {{
           font-size: 32px;
           font-weight: 800;
           color: #4ADE80;
-          unicode-bidi: isolate;
+          white-space: nowrap;
         }}
         .old-price {{
           font-size: 20px;
           color: #94A3B8;
           text-decoration: line-through;
-          unicode-bidi: isolate;
+          white-space: nowrap;
         }}
         .meta {{
           font-size: 18px;
           color: #CBD5E1;
-          unicode-bidi: isolate;
+          white-space: nowrap;
         }}
         .product-frame {{
           width: 170px;
@@ -251,6 +250,7 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
           object-fit: contain;
         }}
         .box {{
+          display: block;
           width: 100%;
           background: #1E293B;
           border-right: 4px solid #38BDF8;
@@ -259,6 +259,7 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
           margin-top: 12px;
           font-size: 18px;
           line-height: 1.55;
+          direction: rtl;
           text-align: right;
         }}
       </style>
@@ -269,10 +270,12 @@ def build_card_html(deal: dict, image_data_uri: str = "") -> str:
           <div class="info-col">
             <span class="badge">{status_text}</span>
             <div class="title">{title}</div>
-            <div class="price-row">
-              <span class="price" dir="ltr">{price}</span>
-              {old_price_html}
-              <span class="meta">⭐ {rating} &nbsp;|&nbsp; 🛒 {orders}</span>
+            <div class="price-wrap">
+              <div class="price-row">
+                <span class="price">{price}</span>
+                {old_price_html}
+                <span class="meta">⭐ {rating}  |  🛒 {orders}</span>
+              </div>
             </div>
           </div>
           {product_box_html}
@@ -294,10 +297,11 @@ async def render_card_png(html_content: str, output_path: str = "card.png") -> s
         page = await browser.new_page(
             viewport={"width": 1000, "height": 900},
             device_scale_factor=2,
+            omit_background=True,
         )
         await page.set_content(html_content, wait_until="networkidle")
         card_locator = page.locator(".card")
-        await card_locator.screenshot(path=output_path)
+        await card_locator.screenshot(path=output_path, omit_background=True)
         await browser.close()
     return output_path
 
@@ -343,10 +347,7 @@ def send_photo_to_telegram(
 
 
 def fetch_deal_data(raw_url: str) -> dict:
-    """
-    يستقبل أي رابط (عادي أو قصير)، يفكّه، يستخرج product_id،
-    ثم يجهّز بيانات المنتج (وهنا نربط استدعاء AliExpress Portals API).
-    """
+    """يستقبل أي رابط (عادي أو قصير)، يفكّه، يستخرج product_id، ويجهّز بيانات المنتج."""
     resolved_url = resolve_url(raw_url)
     product_id = extract_product_id(resolved_url) or extract_product_id(raw_url)
 
@@ -354,8 +355,8 @@ def fetch_deal_data(raw_url: str) -> dict:
     print(f"الرابط بعد الفك: {resolved_url}")
     print(f"معرّف المنتج المستخرج: {product_id}")
 
-    # TODO: استبدل هذا القاموس باستدعاء AliExpress Portals API باستخدام product_id
-    # و API_KEY / API_SECRET / TRACKING_ID لتوليد رابط الأفلييت والبيانات الحقيقية.
+    # TODO: ربط استدعاء AliExpress Portals API باستخدام product_id
+    # و API_KEY / API_SECRET / TRACKING_ID لجلب البيانات وتوليد رابط الأفلييت.
     return {
         "product_id": product_id,
         "title": "سماعة لاسلكية بتقليل ضوضاء وبطارية تدوم طويلاً",
@@ -376,7 +377,6 @@ def fetch_deal_data(raw_url: str) -> dict:
 async def main():
     target_chat_id = TEST_CHAT_ID or CHANNEL_ID
 
-    # مثال رابط اختباري (يمكن تمريره لاحقاً من رسالة المستخدم في البوت)
     test_input_url = "https://a.aliexpress.com/_Ez16UhM"
     deal = fetch_deal_data(test_input_url)
 
