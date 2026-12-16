@@ -1,9 +1,20 @@
 import asyncio
+import base64
 import html
+import io
 import json
 import os
+import re
+from urllib.parse import parse_qs, urlparse
 import requests
+from PIL import Image
 from playwright.async_api import async_playwright
+
+try:
+    from rembg import remove as remove_bg
+    REMBG_AVAILABLE = True
+except ImportError:
+    REMBG_AVAILABLE = False
 
 API_KEY = os.getenv("ALI_API_KEY")
 API_SECRET = os.getenv("ALI_SECRET")
@@ -12,8 +23,116 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID")
 TEST_CHAT_ID = os.getenv("TEST_CHAT_ID")
 
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    ),
+    "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+}
 
-def build_card_html(deal: dict) -> str:
+
+def resolve_url(raw_url: str, timeout: int = 15) -> str:
+    """
+    يفك الروابط القصيرة (مثل a.aliexpress.com أو s.click.aliexpress.com)
+    ويتبع التحويلات للوصول إلى الرابط النهائي.
+    """
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+
+    current_url = url
+    try:
+        with requests.Session() as session:
+            session.headers.update(DEFAULT_HEADERS)
+            resp = session.get(current_url, allow_redirects=True, timeout=timeout)
+            if resp.url:
+                current_url = resp.url
+
+            # أحياناً يكون رابط التحويل داخل وسم meta refresh أو query مثل redirectUrl
+            parsed = urlparse(current_url)
+            qs = parse_qs(parsed.query)
+            for key in ("redirectUrl", "targetUrl", "url", "u"):
+                if key in qs and qs[key]:
+                    candidate = qs[key][0]
+                    if candidate.startswith(("http://", "https://")):
+                        current_url = candidate
+                        break
+
+            if "/item/" not in current_url and resp.text:
+                meta_match = re.search(
+                    r'https?://[^"\'\s<>]+/item/\d+\.html[^"\'\s<>]*',
+                    resp.text,
+                )
+                if meta_match:
+                    current_url = meta_match.group(0)
+    except Exception as exc:
+        print(f"تنبيه أثناء فك الرابط ({url}): {exc}")
+
+    return current_url
+
+
+def extract_product_id(url: str) -> str | None:
+    """يستخرج معرف المنتج (product_id) من مختلف صيغ روابط AliExpress."""
+    if not url:
+        return None
+
+    # 1. صيغة /item/1005001234567890.html أو /i/1005001234567890.html
+    match = re.search(r"/(?:item|i)/(\d{6,20})(?:\.html)?", url)
+    if match:
+        return match.group(1)
+
+    # 2. معاملات الاستعلام مثل ?productId=... أو &itemId=...
+    parsed = urlparse(url)
+    qs = parse_qs(parsed.query)
+    for param in ("productId", "product_id", "itemId", "item_id", "objectId"):
+        if param in qs and qs[param]:
+            val = re.sub(r"\D", "", qs[param][0])
+            if len(val) >= 6:
+                return val
+
+    # 3. احتياط عام إذا كان رقم منتج واضح في الرابط
+    fallback = re.search(r"(?:item|product)[=_-](\d{8,20})", url, re.IGNORECASE)
+    if fallback:
+        return fallback.group(1)
+
+    return None
+
+
+def remove_background_to_data_uri(image_source: str) -> str:
+    """
+    يحوّل رابط صورة أو مسار صورة محلية إلى صورة مفرّغة الخلفية بصيغة Base64 Data URI
+    لتظهر بشكل موحّد داخل إطار البطاقة.
+    """
+    if not image_source:
+        return ""
+
+    try:
+        if image_source.startswith(("http://", "https://")):
+            resp = requests.get(image_source, headers=DEFAULT_HEADERS, timeout=20)
+            resp.raise_for_status()
+            raw_bytes = resp.content
+        elif os.path.exists(image_source):
+            with open(image_source, "rb") as f:
+                raw_bytes = f.read()
+        else:
+            return ""
+
+        cutout_bytes = remove_bg(raw_bytes) if REMBG_AVAILABLE else raw_bytes
+        img = Image.open(io.BytesIO(cutout_bytes)).convert("RGBA")
+        out_buf = io.BytesIO()
+        img.save(out_buf, format="PNG")
+        b64 = base64.b64encode(out_buf.getvalue()).decode("utf-8")
+        return f"data:image/png;base64,{b64}"
+
+    except Exception as exc:
+        print(f"تحذير: تعذرت معالجة صورة المنتج ({exc}). سيتم المتابعة بدون صورة.")
+        return ""
+
+
+def build_card_html(deal: dict, image_data_uri: str = "") -> str:
     """يركّب بيانات المنتج داخل قالب HTML/CSS الخاص بالبطاقة."""
     status_color = deal.get("status_color", "#22C55E")
     status_text = html.escape(str(deal.get("status_text", "صفقة موثوقة")))
@@ -25,18 +144,16 @@ def build_card_html(deal: dict) -> str:
     pros = html.escape(str(deal.get("pros", "")))
     cons = html.escape(str(deal.get("cons", "")))
     tip = html.escape(str(deal.get("tip", "")))
-    image_src = deal.get("image_src", "").strip()
 
     old_price_html = (
         f'<span class="old-price" dir="ltr">{old_price}</span>' if old_price else ""
     )
 
     product_box_html = ""
-    if image_src:
-        safe_img = html.escape(image_src)
+    if image_data_uri:
         product_box_html = f"""
         <div class="product-frame">
-          <img src="{safe_img}" alt="صورة المنتج" />
+          <img src="{image_data_uri}" alt="صورة المنتج" />
         </div>
         """
 
@@ -116,13 +233,13 @@ def build_card_html(deal: dict) -> str:
           unicode-bidi: isolate;
         }}
         .product-frame {{
-          width: 165px;
-          height: 165px;
+          width: 170px;
+          height: 170px;
           flex-shrink: 0;
-          background: #0F172A;
-          border: 1px solid #263244;
-          border-radius: 16px;
-          padding: 10px;
+          background: radial-gradient(circle at top, #1E293B 0%, #0F172A 100%);
+          border: 1px solid #2A384D;
+          border-radius: 18px;
+          padding: 12px;
           display: flex;
           align-items: center;
           justify-content: center;
@@ -132,7 +249,6 @@ def build_card_html(deal: dict) -> str:
           width: 100%;
           height: 100%;
           object-fit: contain;
-          border-radius: 10px;
         }}
         .box {{
           width: 100%;
@@ -226,10 +342,22 @@ def send_photo_to_telegram(
     return response.json()
 
 
-async def main():
-    target_chat_id = TEST_CHAT_ID or CHANNEL_ID
+def fetch_deal_data(raw_url: str) -> dict:
+    """
+    يستقبل أي رابط (عادي أو قصير)، يفكّه، يستخرج product_id،
+    ثم يجهّز بيانات المنتج (وهنا نربط استدعاء AliExpress Portals API).
+    """
+    resolved_url = resolve_url(raw_url)
+    product_id = extract_product_id(resolved_url) or extract_product_id(raw_url)
 
-    sample_deal = {
+    print(f"الرابط الأصلي: {raw_url}")
+    print(f"الرابط بعد الفك: {resolved_url}")
+    print(f"معرّف المنتج المستخرج: {product_id}")
+
+    # TODO: استبدل هذا القاموس باستدعاء AliExpress Portals API باستخدام product_id
+    # و API_KEY / API_SECRET / TRACKING_ID لتوليد رابط الأفلييت والبيانات الحقيقية.
+    return {
+        "product_id": product_id,
         "title": "سماعة لاسلكية بتقليل ضوضاء وبطارية تدوم طويلاً",
         "price": "$24.90",
         "old_price": "$45.00",
@@ -240,15 +368,24 @@ async def main():
         "pros": "صوت واضح وثبات اتصال جيد مقابل السعر.",
         "cons": "العلبة الخارجية تجمع الخدوش بسهولة.",
         "tip": "تحقق من خيار النسخة وتكلفة الشحن قبل الدفع.",
-        "image_src": "",  # ضع هنا رابط صورة المنتج أو مسار صورة مفرّغة الخلفية
-        "link": "https://s.click.aliexpress.com/example",
+        "image_url": "",
+        "link": resolved_url or raw_url,
     }
 
-    card_html = build_card_html(sample_deal)
+
+async def main():
+    target_chat_id = TEST_CHAT_ID or CHANNEL_ID
+
+    # مثال رابط اختباري (يمكن تمريره لاحقاً من رسالة المستخدم في البوت)
+    test_input_url = "https://a.aliexpress.com/_Ez16UhM"
+    deal = fetch_deal_data(test_input_url)
+
+    image_data_uri = remove_background_to_data_uri(deal.get("image_url", ""))
+    card_html = build_card_html(deal, image_data_uri=image_data_uri)
     image_path = await render_card_png(card_html, "card.png")
 
-    safe_title = html.escape(sample_deal["title"])
-    safe_price = html.escape(sample_deal["price"])
+    safe_title = html.escape(deal["title"])
+    safe_price = html.escape(deal["price"])
     caption = (
         f"<b>{safe_title}</b>\n"
         f"السعر الحالي: <b>{safe_price}</b>"
@@ -258,7 +395,7 @@ async def main():
         chat_id=target_chat_id,
         image_path=image_path,
         caption=caption,
-        buy_url=sample_deal.get("link"),
+        buy_url=deal.get("link"),
     )
     print(f"تم توليد البطاقة وإرسالها بنجاح إلى: {target_chat_id}")
 
