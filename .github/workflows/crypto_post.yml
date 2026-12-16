@@ -2,10 +2,10 @@ name: Auto Chollo Post (AliExpress)
 
 on:
   schedule:
-    - cron: '0 7 * * *'    # 07:00 UTC -> review (mañana)
-    - cron: '0 11 * * *'   # 11:00 UTC -> comparison (mediodía)
-    - cron: '0 16 * * *'   # 16:00 UTC -> top3 (tarde)
-    - cron: '0 20 * * *'   # 20:00 UTC -> flash (noche)
+    - cron: '0 7 * * *'    # 07:00 UTC -> review
+    - cron: '0 11 * * *'   # 11:00 UTC -> comparison
+    - cron: '0 16 * * *'   # 16:00 UTC -> top3
+    - cron: '0 20 * * *'   # 20:00 UTC -> flash
   workflow_dispatch:
     inputs:
       post_type:
@@ -46,10 +46,10 @@ jobs:
       - name: Run Auto Post Script
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHANNEL_ID: "@CholloOficial"
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID || '@CholloOficial' }}
           ALIEXPRESS_APP_KEY: ${{ secrets.ALIEXPRESS_APP_KEY }}
           ALIEXPRESS_APP_SECRET: ${{ secrets.ALIEXPRESS_APP_SECRET }}
-          ALIEXPRESS_ACCESS_TOKEN: ${{ secrets.ALIEXPRESS_ACCESS_TOKEN }}
+          TRACKING_ID: ${{ secrets.TRACKING_ID }}
           CUSTOM_KEYWORD: ${{ github.event.inputs.keyword }}
           POST_TYPE: ${{ github.event.inputs.post_type || (github.event.schedule == '0 7 * * *' && 'review') || (github.event.schedule == '0 11 * * *' && 'comparison') || (github.event.schedule == '0 16 * * *' && 'top3') || (github.event.schedule == '0 20 * * *' && 'flash') || 'review' }}
         run: python auto_post.py
