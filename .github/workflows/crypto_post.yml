@@ -32,4 +32,4 @@ jobs:
           ALI_TRACKING_ID: ${{ secrets.TRACKING_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-        run: python Auto_post.py
+        run: python auto_post.py
