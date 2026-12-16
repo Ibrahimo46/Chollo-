@@ -25,10 +25,20 @@ def build_card_html(deal: dict) -> str:
     pros = html.escape(str(deal.get("pros", "")))
     cons = html.escape(str(deal.get("cons", "")))
     tip = html.escape(str(deal.get("tip", "")))
+    image_src = deal.get("image_src", "").strip()
 
     old_price_html = (
-        f'<span class="old-price">{old_price}</span>' if old_price else ""
+        f'<span class="old-price" dir="ltr">{old_price}</span>' if old_price else ""
     )
+
+    product_box_html = ""
+    if image_src:
+        safe_img = html.escape(image_src)
+        product_box_html = f"""
+        <div class="product-frame">
+          <img src="{safe_img}" alt="صورة المنتج" />
+        </div>
+        """
 
     return f"""
     <!DOCTYPE html>
@@ -41,18 +51,29 @@ def build_card_html(deal: dict) -> str:
         }}
         body {{
           margin: 0;
-          padding: 28px;
+          padding: 24px;
           background: #0B1120;
           color: #F8FAFC;
           font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+          display: inline-block;
         }}
         .card {{
+          width: 920px;
           background: #111827;
           border: 1px solid #1F2937;
-          border-radius: 20px;
+          border-radius: 22px;
           padding: 24px;
-          max-width: 960px;
-          margin: auto;
+          text-align: right;
+        }}
+        .top-row {{
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-start;
+          gap: 20px;
+        }}
+        .info-col {{
+          flex: 1;
+          min-width: 0;
         }}
         .badge {{
           display: inline-block;
@@ -60,56 +81,87 @@ def build_card_html(deal: dict) -> str:
           border-radius: 999px;
           background: {status_color}22;
           color: {status_color};
-          font-weight: bold;
+          font-weight: 700;
           font-size: 16px;
         }}
         .title {{
           font-size: 24px;
           font-weight: 700;
-          margin: 14px 0;
-          line-height: 1.4;
+          margin: 12px 0 14px;
+          line-height: 1.45;
+          text-align: right;
         }}
         .price-row {{
           display: flex;
           flex-wrap: wrap;
-          gap: 16px;
-          align-items: baseline;
-          margin-bottom: 18px;
+          gap: 14px;
+          align-items: center;
+          margin-bottom: 10px;
         }}
         .price {{
           font-size: 32px;
           font-weight: 800;
           color: #4ADE80;
+          unicode-bidi: isolate;
         }}
         .old-price {{
           font-size: 20px;
           color: #94A3B8;
           text-decoration: line-through;
+          unicode-bidi: isolate;
         }}
         .meta {{
           font-size: 18px;
           color: #CBD5E1;
+          unicode-bidi: isolate;
+        }}
+        .product-frame {{
+          width: 165px;
+          height: 165px;
+          flex-shrink: 0;
+          background: #0F172A;
+          border: 1px solid #263244;
+          border-radius: 16px;
+          padding: 10px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          overflow: hidden;
+        }}
+        .product-frame img {{
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+          border-radius: 10px;
         }}
         .box {{
+          width: 100%;
           background: #1E293B;
           border-right: 4px solid #38BDF8;
           border-radius: 12px;
           padding: 14px 16px;
           margin-top: 12px;
           font-size: 18px;
-          line-height: 1.5;
+          line-height: 1.55;
+          text-align: right;
         }}
       </style>
     </head>
     <body>
       <div class="card">
-        <span class="badge">{status_text}</span>
-        <div class="title">{title}</div>
-        <div class="price-row">
-          <span class="price">{price}</span>
-          {old_price_html}
-          <span class="meta">⭐ {rating} | 🛒 {orders}</span>
+        <div class="top-row">
+          <div class="info-col">
+            <span class="badge">{status_text}</span>
+            <div class="title">{title}</div>
+            <div class="price-row">
+              <span class="price" dir="ltr">{price}</span>
+              {old_price_html}
+              <span class="meta">⭐ {rating} &nbsp;|&nbsp; 🛒 {orders}</span>
+            </div>
+          </div>
+          {product_box_html}
         </div>
+
         <div class="box"><b>✓ أعجب المشترين:</b> {pros}</div>
         <div class="box" style="border-color:#FBBF24;"><b>! ملاحظة متكررة:</b> {cons}</div>
         <div class="box" style="border-color:#22C55E;"><b>⚡ تنبيه الشراء:</b> {tip}</div>
@@ -120,15 +172,16 @@ def build_card_html(deal: dict) -> str:
 
 
 async def render_card_png(html_content: str, output_path: str = "card.png") -> str:
-    """يحوّل كود HTML الخاص بالبطاقة إلى صورة PNG عبر Playwright."""
+    """يحوّل البطاقة فقط إلى صورة PNG دقيقة دون فراغ إضافي في الأسفل."""
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         page = await browser.new_page(
-            viewport={"width": 1020, "height": 720},
+            viewport={"width": 1000, "height": 900},
             device_scale_factor=2,
         )
-        await page.set_content(html_content, wait_until="load")
-        await page.screenshot(path=output_path, full_page=True)
+        await page.set_content(html_content, wait_until="networkidle")
+        card_locator = page.locator(".card")
+        await card_locator.screenshot(path=output_path)
         await browser.close()
     return output_path
 
@@ -187,6 +240,7 @@ async def main():
         "pros": "صوت واضح وثبات اتصال جيد مقابل السعر.",
         "cons": "العلبة الخارجية تجمع الخدوش بسهولة.",
         "tip": "تحقق من خيار النسخة وتكلفة الشحن قبل الدفع.",
+        "image_src": "",  # ضع هنا رابط صورة المنتج أو مسار صورة مفرّغة الخلفية
         "link": "https://s.click.aliexpress.com/example",
     }
 
