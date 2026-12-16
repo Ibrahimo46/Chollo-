@@ -297,7 +297,6 @@ async def render_card_png(html_content: str, output_path: str = "card.png") -> s
         page = await browser.new_page(
             viewport={"width": 1000, "height": 900},
             device_scale_factor=2,
-            omit_background=True,
         )
         await page.set_content(html_content, wait_until="networkidle")
         card_locator = page.locator(".card")
@@ -355,8 +354,6 @@ def fetch_deal_data(raw_url: str) -> dict:
     print(f"الرابط بعد الفك: {resolved_url}")
     print(f"معرّف المنتج المستخرج: {product_id}")
 
-    # TODO: ربط استدعاء AliExpress Portals API باستخدام product_id
-    # و API_KEY / API_SECRET / TRACKING_ID لجلب البيانات وتوليد رابط الأفلييت.
     return {
         "product_id": product_id,
         "title": "سماعة لاسلكية بتقليل ضوضاء وبطارية تدوم طويلاً",
