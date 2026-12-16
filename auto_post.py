@@ -1,4 +1,6 @@
 import asyncio
+import html
+import json
 import os
 import requests
 from playwright.async_api import async_playwright
@@ -8,12 +10,25 @@ API_SECRET = os.getenv("ALI_SECRET")
 TRACKING_ID = os.getenv("ALI_TRACKING_ID")
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID")
+TEST_CHAT_ID = os.getenv("TEST_CHAT_ID")
 
 
 def build_card_html(deal: dict) -> str:
     """يركّب بيانات المنتج داخل قالب HTML/CSS الخاص بالبطاقة."""
     status_color = deal.get("status_color", "#22C55E")
-    status_text = deal.get("status_text", "صفقة موثوقة")
+    status_text = html.escape(str(deal.get("status_text", "صفقة موثوقة")))
+    title = html.escape(str(deal.get("title", "")))
+    price = html.escape(str(deal.get("price", "")))
+    old_price = html.escape(str(deal.get("old_price", "")))
+    rating = html.escape(str(deal.get("rating", "4.8")))
+    orders = html.escape(str(deal.get("orders", "+100")))
+    pros = html.escape(str(deal.get("pros", "")))
+    cons = html.escape(str(deal.get("cons", "")))
+    tip = html.escape(str(deal.get("tip", "")))
+
+    old_price_html = (
+        f'<span class="old-price">{old_price}</span>' if old_price else ""
+    )
 
     return f"""
     <!DOCTYPE html>
@@ -21,6 +36,9 @@ def build_card_html(deal: dict) -> str:
     <head>
       <meta charset="UTF-8" />
       <style>
+        * {{
+          box-sizing: border-box;
+        }}
         body {{
           margin: 0;
           padding: 28px;
@@ -53,6 +71,7 @@ def build_card_html(deal: dict) -> str:
         }}
         .price-row {{
           display: flex;
+          flex-wrap: wrap;
           gap: 16px;
           align-items: baseline;
           margin-bottom: 18px;
@@ -66,6 +85,10 @@ def build_card_html(deal: dict) -> str:
           font-size: 20px;
           color: #94A3B8;
           text-decoration: line-through;
+        }}
+        .meta {{
+          font-size: 18px;
+          color: #CBD5E1;
         }}
         .box {{
           background: #1E293B;
@@ -81,15 +104,15 @@ def build_card_html(deal: dict) -> str:
     <body>
       <div class="card">
         <span class="badge">{status_text}</span>
-        <div class="title">{deal["title"]}</div>
+        <div class="title">{title}</div>
         <div class="price-row">
-          <span class="price">{deal["price"]}</span>
-          <span class="old-price">{deal.get("old_price", "")}</span>
-          <span>⭐ {deal.get("rating", "4.8")} | 🛒 {deal.get("orders", "+100")}</span>
+          <span class="price">{price}</span>
+          {old_price_html}
+          <span class="meta">⭐ {rating} | 🛒 {orders}</span>
         </div>
-        <div class="box"><b>✓ أعجب المشترين:</b> {deal["pros"]}</div>
-        <div class="box" style="border-color:#FBBF24;"><b>! ملاحظة متكررة:</b> {deal["cons"]}</div>
-        <div class="box" style="border-color:#22C55E;"><b>⚡ تنبيه الشراء:</b> {deal["tip"]}</div>
+        <div class="box"><b>✓ أعجب المشترين:</b> {pros}</div>
+        <div class="box" style="border-color:#FBBF24;"><b>! ملاحظة متكررة:</b> {cons}</div>
+        <div class="box" style="border-color:#22C55E;"><b>⚡ تنبيه الشراء:</b> {tip}</div>
       </div>
     </body>
     </html>
@@ -97,34 +120,62 @@ def build_card_html(deal: dict) -> str:
 
 
 async def render_card_png(html_content: str, output_path: str = "card.png") -> str:
+    """يحوّل كود HTML الخاص بالبطاقة إلى صورة PNG عبر Playwright."""
     async with async_playwright() as p:
         browser = await p.chromium.launch()
-        page = await browser.new_page(viewport={"width": 1020, "height": 720}, device_scale_factor=2)
+        page = await browser.new_page(
+            viewport={"width": 1020, "height": 720},
+            device_scale_factor=2,
+        )
         await page.set_content(html_content, wait_until="load")
         await page.screenshot(path=output_path, full_page=True)
         await browser.close()
     return output_path
 
 
-def send_photo_to_channel(image_path: str, caption: str):
+def send_photo_to_telegram(
+    chat_id: str,
+    image_path: str,
+    caption: str,
+    buy_url: str | None = None,
+):
+    """يرسل صورة البطاقة إلى محادثة أو قناة في تيليغرام."""
+    if not BOT_TOKEN:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN غير مضبوط في متغيرات البيئة.")
+    if not chat_id:
+        raise RuntimeError("لا يوجد TEST_CHAT_ID ولا TELEGRAM_CHANNEL_ID للإرسال.")
+
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
+    payload = {
+        "chat_id": chat_id,
+        "caption": caption,
+        "parse_mode": "HTML",
+    }
+
+    if buy_url:
+        payload["reply_markup"] = json.dumps({
+            "inline_keyboard": [
+                [{"text": "🛒 عرض المنتج", "url": buy_url}]
+            ]
+        })
+
     with open(image_path, "rb") as img:
         response = requests.post(
             url,
-            data={
-                "chat_id": CHANNEL_ID,
-                "caption": caption,
-                "parse_mode": "HTML",
-            },
+            data=payload,
             files={"photo": img},
             timeout=30,
         )
+
+    if not response.ok:
+        print("Telegram error response:", response.text)
     response.raise_for_status()
     return response.json()
 
 
 async def main():
-    # مؤقتاً: بيانات تجريبية حتى نربط دالة جلب المنتج من Portals API
+    target_chat_id = TEST_CHAT_ID or CHANNEL_ID
+
     sample_deal = {
         "title": "سماعة لاسلكية بتقليل ضوضاء وبطارية تدوم طويلاً",
         "price": "$24.90",
@@ -139,16 +190,23 @@ async def main():
         "link": "https://s.click.aliexpress.com/example",
     }
 
-    html = build_card_html(sample_deal)
-    image_path = await render_card_png(html, "card.png")
+    card_html = build_card_html(sample_deal)
+    image_path = await render_card_png(card_html, "card.png")
 
+    safe_title = html.escape(sample_deal["title"])
+    safe_price = html.escape(sample_deal["price"])
     caption = (
-        f"<b>{sample_deal['title']}</b>\n"
-        f"السعر: <b>{sample_deal['price']}</b>\n"
-        f"<a href=\"{sample_deal['link']}\">رابط الشراء المباشر</a>"
+        f"<b>{safe_title}</b>\n"
+        f"السعر الحالي: <b>{safe_price}</b>"
     )
-    send_photo_to_channel(image_path, caption)
-    print("تم توليد البطاقة وإرسالها بنجاح.")
+
+    send_photo_to_telegram(
+        chat_id=target_chat_id,
+        image_path=image_path,
+        caption=caption,
+        buy_url=sample_deal.get("link"),
+    )
+    print(f"تم توليد البطاقة وإرسالها بنجاح إلى: {target_chat_id}")
 
 
 if __name__ == "__main__":
