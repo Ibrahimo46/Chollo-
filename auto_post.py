@@ -1,10 +1,14 @@
 import asyncio
 import base64
+from datetime import datetime, timezone
+import hashlib
+import hmac
 import html
 import io
 import json
 import os
 import re
+import time
 from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
@@ -18,12 +22,14 @@ try:
 except ImportError:
     REMBG_AVAILABLE = False
 
-API_KEY = os.getenv("ALI_API_KEY")
-API_SECRET = os.getenv("ALI_SECRET")
-TRACKING_ID = os.getenv("ALI_TRACKING_ID")
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID")
+API_KEY = os.getenv("ALI_API_KEY") or os.getenv("API_KEY")
+API_SECRET = os.getenv("ALI_SECRET") or os.getenv("SECRET")
+TRACKING_ID = os.getenv("ALI_TRACKING_ID") or os.getenv("TRACKING_ID")
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN")
+CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID") or os.getenv("CHANNEL_ID")
 TEST_CHAT_ID = os.getenv("TEST_CHAT_ID")
+
+ALI_GATEWAY_URL = "https://api-sg.aliexpress.com/sync"
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -93,6 +99,103 @@ def extract_product_id(url: str) -> str | None:
     if fallback:
         return fallback.group(1)
 
+    return None
+
+
+def sign_aliexpress_params(params: dict, app_secret: str) -> str:
+    """يولّد توقيع HMAC-SHA256 المطلوب لطلبات AliExpress Portals API."""
+    sorted_keys = sorted(params.keys())
+    base_string = "".join(f"{k}{params[k]}" for k in sorted_keys)
+    digest = hmac.new(
+        app_secret.encode("utf-8"),
+        base_string.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return digest.upper()
+
+
+def call_aliexpress_api(method: str, extra_params: dict | None = None) -> dict:
+    """يرسل طلباً موقعاً إلى AliExpress Portals API."""
+    if not API_KEY or not API_SECRET:
+        raise RuntimeError("ALI_API_KEY أو ALI_SECRET غير مضبوط.")
+
+    timestamp_ms = str(int(time.time() * 1000))
+    params = {
+        "app_key": API_KEY,
+        "method": method,
+        "timestamp": timestamp_ms,
+        "sign_method": "sha256",
+        "format": "json",
+        "v": "2.0",
+    }
+    if extra_params:
+        for k, v in extra_params.items():
+            if v is not None and v != "":
+                params[k] = str(v)
+
+    params["sign"] = sign_aliexpress_params(params, API_SECRET)
+    resp = requests.post(ALI_GATEWAY_URL, data=params, timeout=25)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def get_affiliate_link(target_url: str) -> str:
+    """يولّد رابط أفلييت عبر aliexpress.affiliate.link.generate إذا توفر TRACKING_ID."""
+    if not target_url:
+        return ""
+    if not (API_KEY and API_SECRET and TRACKING_ID):
+        return target_url
+
+    try:
+        data = call_aliexpress_api(
+            "aliexpress.affiliate.link.generate",
+            {
+                "promotion_link_type": "0",
+                "source_values": target_url,
+                "tracking_id": TRACKING_ID,
+            },
+        )
+        promo_links = (
+            data.get("aliexpress_affiliate_link_generate_response", {})
+            .get("resp_result", {})
+            .get("result", {})
+            .get("promotion_links", {})
+            .get("promotion_link", [])
+        )
+        if promo_links and isinstance(promo_links, list):
+            aff_url = promo_links[0].get("promotion_link")
+            if aff_url:
+                return aff_url
+    except Exception as exc:
+        print(f"تنبيه أثناء توليد رابط الأفلييت: {exc}")
+
+    return target_url
+
+
+def fetch_product_details_from_api(product_id: str) -> dict | None:
+    """يجلب تفاصيل المنتج من aliexpress.affiliate.product.details.get."""
+    if not product_id or not (API_KEY and API_SECRET):
+        return None
+
+    data = call_aliexpress_api(
+        "aliexpress.affiliate.product.details.get",
+        {
+            "product_ids": product_id,
+            "target_currency": "USD",
+            "target_language": "AR",
+            "tracking_id": TRACKING_ID or "",
+        },
+    )
+
+    products = (
+        data.get("aliexpress_affiliate_product_details_get_response", {})
+        .get("resp_result", {})
+        .get("result", {})
+        .get("products", {})
+        .get("product", [])
+    )
+    if products and isinstance(products, list):
+        return products[0]
     return None
 
 
@@ -346,13 +449,78 @@ def send_photo_to_telegram(
 
 
 def fetch_deal_data(raw_url: str) -> dict:
-    """يستقبل أي رابط (عادي أو قصير)، يفكّه، يستخرج product_id، ويجهّز بيانات المنتج."""
+    """
+    يستقبل أي رابط (عادي أو قصير)، يفكّه، يستخرج product_id،
+    ويجلب بيانات المنتج الحقيقية ورابط الأفلييت من AliExpress Portals API.
+    """
     resolved_url = resolve_url(raw_url)
     product_id = extract_product_id(resolved_url) or extract_product_id(raw_url)
 
     print(f"الرابط الأصلي: {raw_url}")
     print(f"الرابط بعد الفك: {resolved_url}")
     print(f"معرّف المنتج المستخرج: {product_id}")
+
+    fallback_link = get_affiliate_link(resolved_url or raw_url)
+
+    try:
+        product = fetch_product_details_from_api(product_id) if product_id else None
+        if product:
+            title = product.get("product_title") or "منتج من AliExpress"
+            sale_price = (
+                product.get("target_sale_price")
+                or product.get("app_sale_price")
+                or product.get("target_original_price")
+                or ""
+            )
+            orig_price = product.get("target_original_price") or ""
+            currency = product.get("target_sale_price_currency") or "$"
+            symbol = "$" if currency == "USD" else currency
+
+            price_str = f"{symbol}{sale_price}" if sale_price and not str(sale_price).startswith(symbol) else str(sale_price or "$0.00")
+            old_price_str = (
+                f"{symbol}{orig_price}"
+                if orig_price and str(orig_price) != str(sale_price) and not str(orig_price).startswith(symbol)
+                else ""
+            )
+
+            rating_val = product.get("evaluate_rate") or "4.8"
+            orders_val = product.get("lastest_volume") or "+100"
+            image_url = product.get("product_main_image_url") or ""
+            promo_link = product.get("promotion_link") or fallback_link
+
+            discount_raw = str(product.get("discount") or "").replace("%", "").strip()
+            try:
+                discount_num = float(discount_raw)
+            except ValueError:
+                discount_num = 0.0
+
+            if discount_num >= 25:
+                status_color = "#22C55E"
+                status_text = f"خصم قوي {int(discount_num)}%"
+            elif discount_num > 0:
+                status_color = "#F59E0B"
+                status_text = f"عرض نشط {int(discount_num)}%"
+            else:
+                status_color = "#22C55E"
+                status_text = "صفقة موثوقة"
+
+            return {
+                "product_id": product_id,
+                "title": title,
+                "price": price_str,
+                "old_price": old_price_str,
+                "rating": str(rating_val),
+                "orders": f"+{orders_val}" if not str(orders_val).startswith("+") else str(orders_val),
+                "status_color": status_color,
+                "status_text": status_text,
+                "pros": "معلومات السعر والطلب مجلوبة مباشرة من AliExpress Portals API.",
+                "cons": "تختلف مدة الشحن وخيارات النسخ حسب البائع والبلد.",
+                "tip": "تحقق من تفاصيل الشحن والكوبونات قبل إتمام الطلب.",
+                "image_url": image_url,
+                "link": promo_link,
+            }
+    except Exception as exc:
+        print(f"تنبيه أثناء استدعاء AliExpress Portals API: {exc}")
 
     return {
         "product_id": product_id,
@@ -367,7 +535,7 @@ def fetch_deal_data(raw_url: str) -> dict:
         "cons": "العلبة الخارجية تجمع الخدوش بسهولة.",
         "tip": "تحقق من خيار النسخة وتكلفة الشحن قبل الدفع.",
         "image_url": "",
-        "link": resolved_url or raw_url,
+        "link": fallback_link,
     }
 
 
