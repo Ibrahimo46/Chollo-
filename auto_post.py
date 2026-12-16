@@ -1,6 +1,5 @@
 import os
 import re
-import io
 import json
 import html
 import time
@@ -15,16 +14,15 @@ try:
 except Exception:
     MADRID = timezone.utc
 
-# ================== الإعدادات (نفس نظامك القديم) ==================
+# ================== الإعدادات الأساسية ==================
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "@CholloOficial")
 
 APP_KEY = os.environ.get("ALIEXPRESS_APP_KEY")
 APP_SECRET = os.environ.get("ALIEXPRESS_APP_SECRET")
-ACCESS_TOKEN = os.environ.get("ALIEXPRESS_ACCESS_TOKEN", "")
 TRACKING_ID = os.environ.get("TRACKING_ID", "chollo_telegram")
 
-POST_TYPE = os.environ.get("POST_TYPE", "review")  # review | comparison | top3 | flash
+POST_TYPE = os.environ.get("POST_TYPE", "review").strip().lower()
 CUSTOM_KEYWORD = os.environ.get("CUSTOM_KEYWORD", "").strip()
 
 POSTED_FILE = "posted.json"
@@ -42,7 +40,7 @@ KEYWORDS = [
 ]
 
 
-# ================== Telegram (مطابق للقديم) ==================
+# ================== دوال Telegram ==================
 def keyboard(rows):
     clean = [[b for b in row if b] for row in rows]
     clean = [row for row in clean if row]
@@ -63,14 +61,18 @@ def send_text(text, buttons=None, silent=False):
     if buttons:
         payload["reply_markup"] = buttons
     r = requests.post(url, json=payload, timeout=30)
-    print("Texto enviado." if r.status_code == 200 else f"Error texto: {r.text}")
+    if r.status_code == 200:
+        print("✅ Texto enviado.")
+        return True
+    print(f"❌ Error texto: {r.text}")
+    return False
 
 
 def send_to_telegram(text, image_path=None, buttons=None, silent=False):
     if not BOT_TOKEN:
-        print("Error: BOT_TOKEN no está configurado.")
-        return
-    text = text[:1024]  # حد وصف الصورة في تيليجرام
+        print("❌ Error: BOT_TOKEN no configurado.")
+        return False
+    text = text[:1024]
     if not image_path or not os.path.isfile(image_path):
         return send_text(text, buttons, silent)
 
@@ -88,16 +90,16 @@ def send_to_telegram(text, image_path=None, buttons=None, silent=False):
         with open(image_path, "rb") as img_file:
             r = requests.post(url, data=data, files={"photo": img_file}, timeout=45)
         if r.status_code == 200:
-            print("Publicado con foto.")
-            return
-        print(f"Error con foto: {r.text}")
+            print("✅ Publicado con foto.")
+            return True
+        print(f"❌ Error con foto: {r.text}")
     except Exception as e:
-        print(f"Error con foto: {e}")
+        print(f"❌ Error con foto: {e}")
 
-    send_text(text, buttons, silent)
+    return send_text(text, buttons, silent)
 
 
-# ================== AliExpress Affiliate API ==================
+# ================== دوال AliExpress Affiliate API ==================
 def sign_params(params):
     sorted_keys = sorted(params.keys())
     sign_str = APP_SECRET
@@ -121,7 +123,7 @@ def fix_image_url(url):
 
 def fetch_products(keyword):
     if not APP_KEY or not APP_SECRET:
-        print("Error: faltan ALIEXPRESS_APP_KEY / SECRET")
+        print("❌ Faltan ALIEXPRESS_APP_KEY o ALIEXPRESS_APP_SECRET")
         return []
 
     url = "https://api-sg.aliexpress.com/sync"
@@ -141,15 +143,13 @@ def fetch_products(keyword):
         "page_size": "20",
         "tracking_id": TRACKING_ID,
     }
-    if ACCESS_TOKEN:
-        params["session"] = ACCESS_TOKEN
-
     params["sign"] = sign_params(params)
+
     try:
         r = requests.get(url, params=params, timeout=30)
         data = r.json()
     except Exception as e:
-        print(f"Error API AliExpress: {e}")
+        print(f"❌ Error API AliExpress: {e}")
         return []
 
     paths = [
@@ -165,7 +165,8 @@ def fetch_products(keyword):
                 return cur
         except (KeyError, TypeError):
             continue
-    print("Respuesta API sin productos:", str(data)[:300])
+
+    print("⚠️ Respuesta sin productos:", str(data)[:300])
     return []
 
 
@@ -303,33 +304,33 @@ def pick_flash(products, posted):
     return best
 
 
-# ================== توليد البطاقات بـ Playwright (نفس أسلوبك القديم) ==================
+# ================== تصميم البطاقات (Playwright) ==================
 BASE_CSS = """
-  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
-  body { width: 680px; background: #eef2f7; color: #0f172a; padding: 20px; }
-  .wrapper { background: #ffffff; border: 1px solid #e2e8f0; box-shadow: 0 6px 24px rgba(15,23,42,0.06); border-radius: 24px; padding: 20px; }
-  .header { display: flex; align-items: center; justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid #e2e8f0; margin-bottom: 16px; }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; }
+  body { width: 800px; background: #0e1621; color: #ffffff; padding: 20px; }
+  .wrapper { background: #182533; border-radius: 20px; padding: 22px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); }
+  .header { display: flex; align-items: center; justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid #2b3a4a; margin-bottom: 18px; }
   .brand { display: flex; align-items: center; gap: 10px; }
-  .logo-box { width: 40px; height: 40px; background: #ef4444; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 22px; color: #fff; }
-  .brand-name { font-size: 21px; font-weight: 800; }
-  .pill { background: #f1f5f9; color: #475569; font-size: 13px; font-weight: 700; padding: 6px 14px; border-radius: 999px; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; position: relative; }
-  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-  .card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 18px; padding: 12px; text-align: center; }
-  .card img { width: 100%; height: 230px; object-fit: contain; background: #fff; border-radius: 12px; margin-bottom: 10px; }
-  .card3 img { height: 150px; }
-  .badge { display: inline-block; font-size: 12px; font-weight: 800; padding: 4px 10px; border-radius: 999px; color: #fff; margin-bottom: 8px; }
+  .logo-box { width: 42px; height: 42px; background: #ef4444; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 24px; color: #fff; }
+  .brand-name { font-size: 22px; font-weight: 800; color: #fff; }
+  .pill { background: #243447; color: #9fb3c8; font-size: 13px; font-weight: 700; padding: 6px 14px; border-radius: 999px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; position: relative; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .card { background: #202f3f; border: 1px solid #2e4053; border-radius: 16px; padding: 14px; text-align: center; position: relative; }
+  .card img { width: 100%; height: 250px; object-fit: contain; background: #ffffff; border-radius: 12px; margin-bottom: 12px; }
+  .card3 img { height: 165px; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 800; padding: 5px 12px; border-radius: 999px; color: #fff; margin-bottom: 8px; }
   .b-blue { background: #3498db; }
   .b-orange { background: #e67e22; }
-  .b-red { background: #ef4444; }
-  .price { font-size: 20px; font-weight: 900; color: #16a34a; }
-  .old { font-size: 13px; color: #94a3b8; text-decoration: line-through; }
-  .rate { font-size: 14px; font-weight: 700; color: #f59e0b; margin-top: 4px; }
-  .vs { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #ef4444; color: #fff; font-weight: 900; font-size: 18px; padding: 8px 12px; border-radius: 50%; border: 4px solid #fff; }
-  .title-card { font-size: 14px; font-weight: 700; color: #334155; margin-top: 6px; height: 36px; overflow: hidden; }
-  .flash-hero { text-align: center; padding: 16px; background: linear-gradient(135deg, #fff1f2, #ffe4e6); border-radius: 18px; margin-bottom: 14px; }
-  .flash-hero img { width: 260px; height: 260px; object-fit: contain; margin: 10px auto; display: block; }
-  .flash-tag { font-size: 28px; font-weight: 900; color: #dc2626; }
+  .b-red { background: #e74c3c; }
+  .price { font-size: 22px; font-weight: 900; color: #4cd964; }
+  .old { font-size: 13px; color: #8a9aa8; text-decoration: line-through; }
+  .rate { font-size: 14px; font-weight: 700; color: #f1c40f; margin-top: 4px; }
+  .vs { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #e74c3c; color: #fff; font-weight: 900; font-size: 20px; padding: 10px 14px; border-radius: 50%; border: 4px solid #182533; }
+  .flash-hero { text-align: center; padding: 20px; background: linear-gradient(145deg, #2a1f16, #3a2a1f); border-radius: 16px; }
+  .flash-hero img { width: 300px; height: 300px; object-fit: contain; background: #fff; border-radius: 14px; margin: 14px auto; display: block; }
+  .flash-tag { font-size: 26px; font-weight: 900; color: #ff6b6b; }
+  .footer-bar { margin-top: 16px; background: #202f3f; border-left: 4px solid #f1c40f; padding: 10px 14px; border-radius: 8px; font-size: 14px; color: #dce6f0; text-align: center; }
 """
 
 
@@ -337,20 +338,19 @@ def screenshot_html(html_doc, out_path, height=560):
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 680, "height": height}, device_scale_factor=2)
+            page = browser.new_page(viewport={"width": 800, "height": height}, device_scale_factor=2)
             page.set_content(html_doc, wait_until="networkidle")
-            page.wait_for_timeout(900)
+            page.wait_for_timeout(1200)
             page.locator("body").screenshot(path=out_path)
             browser.close()
         return out_path if os.path.exists(out_path) else None
     except Exception as e:
-        print(f"Error generando imagen: {e}")
+        print(f"❌ Error generando imagen: {e}")
         return None
 
 
 def render_review_card(p):
     img = esc(fix_image_url(p["product_main_image_url"]))
-    title = clean_title(p["product_title"], 60)
     html_doc = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><style>{BASE_CSS}</style></head><body>
     <div class="wrapper">
       <div class="header">
@@ -361,8 +361,8 @@ def render_review_card(p):
         <img src="{img}" onerror="this.style.opacity=0.2"/>
         <div class="price">{fmt_price(p.get('target_sale_price'))} <span class="old">{fmt_price(p.get('original_price'))}</span></div>
         <div class="rate">⭐ {parse_rating_5(p):.1f}/5 &nbsp;|&nbsp; 🔥 -{parse_discount(p)}%</div>
-        <div class="title-card">{title}</div>
       </div>
+      <div class="footer-bar">✅ Buena relación calidad-precio · Envío a España</div>
     </div></body></html>"""
     return screenshot_html(html_doc, CARD_IMAGE_PATH, height=620)
 
@@ -393,8 +393,9 @@ def render_comparison_card(p_a, p_b):
         </div>
         <div class="vs">VS</div>
       </div>
+      <div class="footer-bar">🏆 ¿Cuál merece la pena? Descubre el veredicto abajo</div>
     </div></body></html>"""
-    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=540)
+    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=560)
 
 
 def render_top3_card(products):
@@ -407,7 +408,7 @@ def render_top3_card(products):
         <div class="card card3">
           <span class="badge {cls}">{label}</span>
           <img src="{img}" onerror="this.style.opacity=0.2"/>
-          <div class="price" style="font-size:17px">{fmt_price(p.get('target_sale_price'))}</div>
+          <div class="price" style="font-size:18px">{fmt_price(p.get('target_sale_price'))}</div>
           <div class="old">antes {fmt_price(p.get('original_price'))}</div>
           <div class="rate">⭐ {parse_rating_5(p):.1f}/5 · -{parse_discount(p)}%</div>
         </div>""")
@@ -418,8 +419,9 @@ def render_top3_card(products):
         <div class="pill">Top 3 Chollos del Día</div>
       </div>
       <div class="grid3">{''.join(cards)}</div>
+      <div class="footer-bar">🥇 Ofertas seleccionadas para España · Envío disponible</div>
     </div></body></html>"""
-    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=520)
+    return screenshot_html(html_doc, CARD_IMAGE_PATH, height=540)
 
 
 def render_flash_card(p):
@@ -433,10 +435,11 @@ def render_flash_card(p):
       <div class="flash-hero">
         <div class="flash-tag">🚨 -{parse_discount(p)}% POR TIEMPO LIMITADO</div>
         <img src="{img}" onerror="this.style.opacity=0.2"/>
-        <div class="price" style="font-size:28px">{fmt_price(p.get('target_sale_price'))}</div>
+        <div class="price" style="font-size:30px">{fmt_price(p.get('target_sale_price'))}</div>
         <div class="old" style="font-size:16px">antes {fmt_price(p.get('original_price'))}</div>
         <div class="rate">⭐ {parse_rating_5(p):.1f}/5 · Envío a España</div>
       </div>
+      <div class="footer-bar">⚡ ¡Corre, el stock vuela!</div>
     </div></body></html>"""
     return screenshot_html(html_doc, CARD_IMAGE_PATH, height=640)
 
@@ -448,7 +451,11 @@ def format_post(badge, title, box_lines, tip_line, hashtags):
         parts += ["", "<blockquote>" + "\n".join(box_lines) + "</blockquote>"]
     if tip_line:
         parts += ["", esc(tip_line)]
-    parts += ["", "<i>*Este post contiene enlaces de afiliado. El precio no cambia para ti.</i>", hashtags]
+    parts += [
+        "",
+        "<i>*Este post contiene enlaces de afiliado. El precio no cambia para ti.</i>",
+        hashtags,
+    ]
     return "\n".join(parts)
 
 
@@ -462,8 +469,8 @@ def build_review(p):
     box = [
         f"💰 <b>Precio chollo:</b> <s>{price_old}</s> ➡️ <b>{price_now}</b> (-{discount}%)",
         f"⭐️ <b>Valoración:</b> {rating:.1f}/5",
-        f"✅ <b>Lo bueno:</b> Buena relación calidad-precio y opiniones positivas.",
-        f"❌ <b>A tener en cuenta:</b> Revisa el tiempo de envío a España.",
+        "✅ <b>Lo bueno:</b> Buena relación calidad-precio y opiniones positivas.",
+        "❌ <b>A tener en cuenta:</b> Revisa el tiempo de envío a España.",
     ]
     text = format_post("🔥", title, box, "🚚 Envío disponible a España.", "#Chollo #Oferta #AliExpress")
     img = render_review_card(p)
@@ -477,13 +484,13 @@ def build_comparison(p_a, p_b):
     box = [
         f"1️⃣ <b>Opción Económica:</b> {clean_title(p_a['product_title'], 50)}",
         f"• 💰 <b>{price_a}</b> · ⭐ {parse_rating_5(p_a):.1f}/5",
-        f"• ✅ Ideal si buscas gastar poco.",
-        f"• ❌ Menos potencia / acabados básicos.",
+        "• ✅ Ideal si buscas gastar poco.",
+        "• ❌ Menos potencia / acabados básicos.",
         "",
         f"2️⃣ <b>Mejor Calidad:</b> {clean_title(p_b['product_title'], 50)}",
         f"• 💰 <b>{price_b}</b> · ⭐ {parse_rating_5(p_b):.1f}/5",
-        f"• ✅ Mejor rendimiento y durabilidad.",
-        f"• ❌ Precio más alto.",
+        "• ✅ Mejor rendimiento y durabilidad.",
+        "• ❌ Precio más alto.",
     ]
     tip = "🏆 Veredicto: Económica para uso ocasional · Calidad si quieres que dure."
     text = format_post("⚔️", "¿Cuál merece más la pena? Opción económica vs Mejor calidad", box, tip, "#Comparativa #Chollo #AliExpress")
@@ -550,7 +557,7 @@ def main():
     if POST_TYPE == "review":
         p = pick_single(products, posted)
         if not p:
-            print("Sin producto válido para review.")
+            print("⚠️ Sin producto válido para review.")
             return
         result = build_review(p)
         new_ids = [str(p["product_id"])]
@@ -558,7 +565,7 @@ def main():
     elif POST_TYPE == "comparison":
         p_a, p_b = pick_pair(products, posted)
         if not p_a or not p_b:
-            print("Sin productos suficientes para comparación.")
+            print("⚠️ Sin productos suficientes para comparación.")
             return
         result = build_comparison(p_a, p_b)
         new_ids = [str(p_a["product_id"]), str(p_b["product_id"])]
@@ -566,7 +573,7 @@ def main():
     elif POST_TYPE == "top3":
         picks = pick_triple(products, posted)
         if len(picks) < 3:
-            print("Sin 3 productos válidos para top3.")
+            print("⚠️ Sin 3 productos válidos para top3.")
             return
         result = build_top3(picks)
         new_ids = [str(p["product_id"]) for p in picks]
@@ -574,7 +581,7 @@ def main():
     elif POST_TYPE == "flash":
         p = pick_flash(products, posted)
         if not p:
-            print("Sin producto flash válido.")
+            print("⚠️ Sin producto flash válido.")
             return
         result = build_flash(p)
         new_ids = [str(p["product_id"])]
@@ -583,13 +590,15 @@ def main():
         return
 
     text, img, buttons = result
-    send_to_telegram(text, img, buttons, silent=(POST_TYPE == "flash"))
+    ok = send_to_telegram(text, img, buttons, silent=(POST_TYPE == "flash"))
 
-    # حفظ المعرفات لمنع التكرار (فقط إذا نجح الإرسال - نتحقق من وجود الصورة أو التابع)
-    for pid in new_ids:
-        posted.add(pid)
-    save_posted(posted)
-    print(f"✅ Proceso terminado: {POST_TYPE} | IDs: {new_ids}")
+    if ok:
+        for pid in new_ids:
+            posted.add(pid)
+        save_posted(posted)
+        print(f"✅ Proceso terminado: {POST_TYPE} | IDs: {new_ids}")
+    else:
+        print("❌ No se pudo enviar a Telegram; no se guardan los IDs.")
 
 
 if __name__ == "__main__":
